@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"strconv"
 	"strings"
@@ -235,9 +236,11 @@ func (s *ExactSvmScheme) EnhancePaymentRequirements(
 		requirements.Amount = strconv.FormatUint(amount, 10)
 	}
 
-	// Initialize extra map if needed
 	if requirements.Extra == nil {
 		requirements.Extra = make(map[string]interface{})
+	} else if s.config != nil && s.config.RPCURL != "" {
+		// Refreshing or dropping hints must not change the caller's requirements.
+		requirements.Extra = maps.Clone(requirements.Extra)
 	}
 
 	// Add feePayer from supportedKind.extra to payment requirements
@@ -346,7 +349,9 @@ func (s *ExactSvmScheme) enrichRecentBlockhash(ctx context.Context, extra map[st
 	}
 
 	latestBlockhash, err := rpc.New(s.config.RPCURL).GetLatestBlockhash(ctx, rpc.CommitmentFinalized)
-	if err != nil {
+	if err != nil || latestBlockhash == nil || latestBlockhash.Value == nil {
+		delete(extra, "recentBlockhash")
+		delete(extra, "lastValidBlockHeight")
 		return
 	}
 

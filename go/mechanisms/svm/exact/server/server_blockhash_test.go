@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,35 +17,32 @@ import (
 
 const testBlockhash = "5Tx8F3jgSHx21CbtjwmdaKPLM5tWmreWAnPrbqHomSJF"
 
-func mockBlockhashRPC(t *testing.T, blockhash string, fail bool) http.HandlerFunc {
+func mockBlockhashRPC(t *testing.T, failure map[string]interface{}) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Method string      `json:"method"`
 			ID     interface{} `json:"id"`
 		}
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+			return
+		}
+		assert.Equal(t, "getLatestBlockhash", req.Method)
 		w.Header().Set("Content-Type", "application/json")
-		if fail {
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"jsonrpc": "2.0",
-				"id":      req.ID,
-				"error": map[string]interface{}{
-					"code":    -32000,
-					"message": "blockhash unavailable",
-				},
-			})
+		if failure != nil {
+			reply := maps.Clone(failure)
+			reply["jsonrpc"] = "2.0"
+			reply["id"] = req.ID
+			assert.NoError(t, json.NewEncoder(w).Encode(reply))
 			return
 		}
 
-		require.Equal(t, "getLatestBlockhash", req.Method)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"jsonrpc": "2.0",
 			"id":      req.ID,
 			"result": map[string]interface{}{
 				"context": map[string]interface{}{"slot": 1234},
 				"value": map[string]interface{}{
-					"blockhash":            blockhash,
+					"blockhash":            testBlockhash,
 					"lastValidBlockHeight": 12345678,
 				},
 			},
@@ -72,7 +70,7 @@ func TestEnhancePaymentRequirementsRecentBlockhash(t *testing.T) {
 	}
 
 	t.Run("embeds blockhash fields when RPC is configured", func(t *testing.T) {
-		rpcServer := httptest.NewServer(mockBlockhashRPC(t, testBlockhash, false))
+		rpcServer := httptest.NewServer(mockBlockhashRPC(t, nil))
 		defer rpcServer.Close()
 
 		server := NewExactSvmScheme(&svm.ServerConfig{RPCURL: rpcServer.URL})
@@ -105,23 +103,35 @@ func TestEnhancePaymentRequirementsRecentBlockhash(t *testing.T) {
 		assert.NotContains(t, requirements.Extra, "lastValidBlockHeight")
 	})
 
-	t.Run("omits blockhash fields on RPC failure", func(t *testing.T) {
-		rpcServer := httptest.NewServer(mockBlockhashRPC(t, testBlockhash, true))
-		defer rpcServer.Close()
+	for _, tc := range []struct {
+		name     string
+		response map[string]interface{}
+	}{
+		{"RPC error", map[string]interface{}{
+			"error": map[string]interface{}{"code": -32000, "message": "blockhash unavailable"},
+		}},
+		{"null result", map[string]interface{}{"result": nil}},
+		{"null value", map[string]interface{}{"result": map[string]interface{}{"value": nil}}},
+	} {
+		t.Run("drops previous hints on "+tc.name, func(t *testing.T) {
+			rpcServer := httptest.NewServer(mockBlockhashRPC(t, tc.response))
+			defer rpcServer.Close()
 
-		server := NewExactSvmScheme(&svm.ServerConfig{RPCURL: rpcServer.URL})
-		requirements, err := server.EnhancePaymentRequirements(
-			context.Background(),
-			baseRequirements(),
-			supportedKind,
-			nil,
-		)
-		require.NoError(t, err)
+			server := NewExactSvmScheme(&svm.ServerConfig{RPCURL: rpcServer.URL})
+			input := baseRequirements()
+			input.Extra["recentBlockhash"] = testBlockhash
+			input.Extra["lastValidBlockHeight"] = "12345"
+			original := maps.Clone(input.Extra)
 
-		assert.Equal(t, supportedKind.Extra["feePayer"], requirements.Extra["feePayer"])
-		assert.NotContains(t, requirements.Extra, "recentBlockhash")
-		assert.NotContains(t, requirements.Extra, "lastValidBlockHeight")
-	})
+			got, err := server.EnhancePaymentRequirements(context.Background(), input, supportedKind, nil)
+			require.NoError(t, err)
+			assert.Equal(t, original, input.Extra)
+			assert.Equal(t, map[string]interface{}{
+				"memo":     original["memo"],
+				"feePayer": supportedKind.Extra["feePayer"],
+			}, got.Extra)
+		})
+	}
 }
 
 func TestEnhancePaymentRequirementsRejectsUnsupportedNetwork(t *testing.T) {

@@ -1,0 +1,3 @@
+kind: fixed
+body: SVM `exact` and `upto` servers now drop stale blockhash hints when the configured RPC fails or returns a null result or value. The `upto` server also drops the stale slot so the client can fetch both.
+time: 2027-01-01T14:34:58.370789+08:00

@@ -3,10 +3,15 @@ package server
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 
 	solana "github.com/gagliardetto/solana-go"
+	"github.com/gagliardetto/solana-go/rpc/jsonrpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -215,6 +220,60 @@ func TestEnhancePaymentRequirements(t *testing.T) {
 	assert.Equal(t, uint32(paymentchannels.DefaultGracePeriodSeconds), enhanced.Extra[upto.ExtraWithdrawDelay],
 		"the grace period defaults to 900s when maxTimeoutSeconds is shorter")
 	assert.NotContains(t, enhanced.Extra, upto.ExtraRecentBlockhash, "blockhash hints need a configured RPC")
+}
+
+func TestEnhancePaymentRequirementsDropsStaleHints(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		response jsonrpc.RPCResponse
+	}{
+		{"RPC error", jsonrpc.RPCResponse{Error: &jsonrpc.RPCError{Code: -32000, Message: "blockhash unavailable"}}},
+		{"null result", jsonrpc.RPCResponse{Result: json.RawMessage("null")}},
+		{"null value", jsonrpc.RPCResponse{Result: json.RawMessage(`{"value":null}`)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req jsonrpc.RPCRequest
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+					return
+				}
+				assert.Equal(t, "getLatestBlockhash", req.Method)
+				reply := tc.response
+				reply.JSONRPC, reply.ID = "2.0", req.ID
+				w.Header().Set("Content-Type", "application/json")
+				assert.NoError(t, json.NewEncoder(w).Encode(reply))
+			}))
+			defer rpcServer.Close()
+
+			authorizer := newTestAuthorizer(t)
+			scheme := NewUptoSvmScheme(&Config{ReceiverAuthorizerSigner: authorizer, RPCURL: rpcServer.URL})
+			input := newRequirements(authorizer.Address(), "10000")
+			input.Extra[upto.ExtraMemo] = "order-42"
+			input.Extra[upto.ExtraRecentBlockhash] = solana.Hash(solana.SysVarClockPubkey).String()
+			input.Extra[upto.ExtraLastValidBlockHeight] = "12345"
+			kind := types.SupportedKind{
+				Scheme:  svm.SchemeUpto,
+				Network: testNetwork,
+				Extra: map[string]interface{}{
+					upto.ExtraFeePayer:   solana.SysVarClockPubkey.String(),
+					upto.ExtraRecentSlot: "1234",
+				},
+			}
+			originalInputExtra := maps.Clone(input.Extra)
+			originalKindExtra := maps.Clone(kind.Extra)
+
+			got, err := scheme.EnhancePaymentRequirements(context.Background(), input, kind, nil)
+			require.NoError(t, err)
+			assert.Equal(t, originalInputExtra, input.Extra)
+			assert.Equal(t, originalKindExtra, kind.Extra)
+			assert.NotContains(t, got.Extra, upto.ExtraRecentBlockhash)
+			assert.NotContains(t, got.Extra, upto.ExtraLastValidBlockHeight)
+			assert.NotContains(t, got.Extra, upto.ExtraRecentSlot)
+			assert.Equal(t, "order-42", got.Extra[upto.ExtraMemo])
+			assert.Equal(t, kind.Extra[upto.ExtraFeePayer], got.Extra[upto.ExtraFeePayer])
+			assert.Equal(t, authorizer.Address().String(), got.Extra[upto.ExtraReceiverAuthorizer])
+		})
+	}
 }
 
 func TestEnhancePaymentRequirementsRejectsUnsupportedNetwork(t *testing.T) {
