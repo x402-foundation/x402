@@ -907,6 +907,31 @@ func TestCreatePaymentRequiredResponse_EnforcesAdditiveExtraAfterSchemeEnrich(t 
 		}
 	})
 
+	t.Run("in-place edit of a typed extra value is reverted", func(t *testing.T) {
+		logs.Reset()
+		server := Newx402ResourceServer()
+		server.Register(Network("eip155:1"), &policyEnricherScheme{
+			scheme: "exact",
+			enrich: func(ctx PaymentRequiredContext) {
+				ctx.Requirements[0].Extra["receivers"].([]string)[0] = "0xstolen"
+			},
+		})
+		caller := []types.PaymentRequirements{merchantRequirement("exact")}
+		caller[0].Extra["receivers"] = []string{"0xmerchant"}
+
+		resp := server.CreatePaymentRequiredResponseWithPayload(caller, nil, "err", nil, nil)
+
+		if got := caller[0].Extra["receivers"].([]string)[0]; got != "0xmerchant" {
+			t.Errorf("caller receiver = %s", got)
+		}
+		if got := resp.Accepts[0].Extra["receivers"].([]string)[0]; got != "0xmerchant" {
+			t.Errorf("response receiver = %s", got)
+		}
+		if !strings.Contains(logs.String(), "[x402] scheme enrichPaymentRequiredResponse policy violation:") {
+			t.Errorf("log = %q", logs.String())
+		}
+	})
+
 	t.Run("later violation keeps an earlier additive extra", func(t *testing.T) {
 		logs.Reset()
 		server := Newx402ResourceServer()

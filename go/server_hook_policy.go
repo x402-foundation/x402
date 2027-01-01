@@ -254,7 +254,55 @@ func deepCloneAny(v interface{}) interface{} {
 		}
 		return out
 	default:
+		return cloneTypedContainer(v)
+	}
+}
+
+// cloneTypedContainer deep-clones typed slices and maps set in Go code, such as
+// []string or []map[string]interface{}, keeping their type. Other values,
+// including structs and pointers, are returned as is.
+func cloneTypedContainer(v interface{}) interface{} {
+	src := reflect.ValueOf(v)
+	switch src.Kind() {
+	case reflect.Slice:
+		if src.IsNil() {
+			return v
+		}
+		out := reflect.MakeSlice(src.Type(), src.Len(), src.Len())
+		reflect.Copy(out, src)
+		if holdsContainers(src.Type().Elem()) {
+			for i := 0; i < src.Len(); i++ {
+				if clone := deepCloneAny(src.Index(i).Interface()); clone != nil {
+					out.Index(i).Set(reflect.ValueOf(clone))
+				}
+			}
+		}
+		return out.Interface()
+	case reflect.Map:
+		if src.IsNil() {
+			return v
+		}
+		out := reflect.MakeMapWithSize(src.Type(), src.Len())
+		for iter := src.MapRange(); iter.Next(); {
+			value := iter.Value()
+			if clone := deepCloneAny(value.Interface()); clone != nil {
+				value = reflect.ValueOf(clone)
+			}
+			out.SetMapIndex(iter.Key(), value)
+		}
+		return out.Interface()
+	default:
 		return v
+	}
+}
+
+// holdsContainers reports whether a slice element type can itself hold a slice or map.
+func holdsContainers(elem reflect.Type) bool {
+	switch elem.Kind() {
+	case reflect.Slice, reflect.Map, reflect.Interface:
+		return true
+	default:
+		return false
 	}
 }
 

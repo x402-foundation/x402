@@ -1,6 +1,7 @@
 package x402
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -135,6 +136,50 @@ func TestSnapshotPaymentRequirementsList_DeepClonesExtra(t *testing.T) {
 	}
 	if extra["version"] != "2" {
 		t.Error("expected top-level extra in snapshot to be unchanged")
+	}
+}
+
+func TestSnapshotPaymentRequirementsList_DeepClonesTypedExtra(t *testing.T) {
+	type labels map[string]string
+	type list []interface{}
+	build := func() map[string]interface{} {
+		return map[string]interface{}{
+			"strings":  []string{"a", "b"},
+			"labels":   labels{"tier": "gold"},
+			"records":  []map[string]interface{}{{"payTo": "0xa", "tags": []string{"x"}}},
+			"groups":   map[string][]string{"g": {"a"}},
+			"mixed":    []interface{}{[]string{"a"}, nil},
+			"byName":   map[string]map[string]interface{}{"k": {"v": nil}},
+			"raw":      json.RawMessage(`{"a":1}`),
+			"nilItem":  list{nil},
+			"nilValue": map[int]interface{}{1: nil},
+			"nilSlice": []string(nil),
+			"nilMap":   map[string]string(nil),
+			"empty":    []string{},
+		}
+	}
+	original := []types.PaymentRequirements{{Scheme: "exact", Extra: build()}}
+	snapshot := SnapshotPaymentRequirementsList(original)
+
+	// DeepEqual also checks that Go types and nil versus empty are preserved.
+	if !reflect.DeepEqual(snapshot[0].Extra, build()) {
+		t.Fatalf("snapshot = %#v, want %#v", snapshot[0].Extra, build())
+	}
+
+	extra := original[0].Extra
+	extra["strings"].([]string)[0] = "changed"
+	extra["labels"].(labels)["tier"] = "changed"
+	extra["records"].([]map[string]interface{})[0]["payTo"] = "0xb"
+	extra["records"].([]map[string]interface{})[0]["tags"].([]string)[0] = "changed"
+	extra["groups"].(map[string][]string)["g"][0] = "changed"
+	extra["mixed"].([]interface{})[0].([]string)[0] = "changed"
+	extra["byName"].(map[string]map[string]interface{})["k"]["v"] = "changed"
+	extra["raw"].(json.RawMessage)[0] = '['
+
+	for key, want := range build() {
+		if got := snapshot[0].Extra[key]; !reflect.DeepEqual(got, want) {
+			t.Errorf("extra[%q] = %#v, want %#v", key, got, want)
+		}
 	}
 }
 
