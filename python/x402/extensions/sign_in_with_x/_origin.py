@@ -50,16 +50,6 @@ def canonical_netloc(parsed: ParseResult, origin: str) -> str:
     return netloc
 
 
-def canonical_netloc_from_domain(domain: str, scheme: str) -> str:
-    """Canonicalize a declared SIWX domain, which must be a bare host[:port]."""
-    if not domain or any(char.isspace() for char in domain) or "\\" in domain:
-        raise ValueError(f'Invalid SIWX domain: "{domain}" must be a bare host[:port]')
-    parsed = urlparse(f"{scheme}://{domain}")
-    if parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
-        raise ValueError(f'Invalid SIWX domain: "{domain}" must be a bare host[:port]')
-    return canonical_netloc(parsed, domain)
-
-
 def canonical_origin(url: str) -> str:
     """Return scheme://canonical-netloc for an http(s) URL.
 
