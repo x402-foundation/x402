@@ -805,6 +805,51 @@ describe("createPaymentWrapper", () => {
       },
     );
 
+    it.each([
+      ["authorization", "throws"],
+      ["authorization", "rejects"],
+      ["upfront", "throws"],
+      ["upfront", "rejects"],
+    ])(
+      "keeps the paid tool result and %s receipt when onAfterSettlement %s",
+      async (flow, failure) => {
+        mockResourceServer.getPaymentFlow.mockReturnValue(flow);
+        const error = new Error("receipt service offline");
+        const settlementHook = vi.fn(() => {
+          if (failure === "throws") throw error;
+          return Promise.reject(error);
+        });
+        const paid = createPaymentWrapper(
+          mockResourceServer as unknown as Parameters<typeof createPaymentWrapper>[0],
+          { accepts: [mockPaymentRequirements], hooks: { onAfterSettlement: settlementHook } },
+        );
+        const handler = paid(async () => ({
+          content: [{ type: "text", text: "weather" }],
+          _meta: { traceId: "trace-1" },
+        }));
+
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          const result = await handler(
+            {},
+            { _meta: { [MCP_PAYMENT_META_KEY]: mockPaymentPayload } },
+          );
+
+          expect(mockResourceServer.settlePayment).toHaveBeenCalledTimes(1);
+          expect(settlementHook).toHaveBeenCalledTimes(1);
+          expect(result.isError).toBeFalsy();
+          expect(result.content).toEqual([{ type: "text", text: "weather" }]);
+          expect(result._meta).toEqual({
+            traceId: "trace-1",
+            [MCP_PAYMENT_RESPONSE_META_KEY]: mockSettleResponse,
+          });
+          expect(warn).toHaveBeenCalledOnce();
+        } finally {
+          warn.mockRestore();
+        }
+      },
+    );
+
     it("should call onAfterSettlement after a successful upfront payment", async () => {
       mockResourceServer.getPaymentFlow.mockReturnValue("upfront");
       const settlementHook = vi.fn();
