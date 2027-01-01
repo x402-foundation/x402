@@ -517,6 +517,33 @@ describe("paymentMiddleware", () => {
     expect(res.json).not.toHaveBeenCalled();
   });
 
+  it("sends a declared non-JSON string payment-error body without JSON encoding", async () => {
+    const expected = "<error>payment required</error>";
+    setupMockHttpServer({
+      type: "payment-error",
+      response: {
+        status: 402,
+        body: expected,
+        headers: { "Content-Type": "application/xml" },
+        isHtml: false,
+      },
+    });
+
+    const middleware = paymentMiddleware(
+      mockRoutes,
+      {} as unknown as x402ResourceServer,
+      undefined,
+      undefined,
+      false,
+    );
+    const res = createMockResponse();
+
+    await middleware(createMockRequest(), res, vi.fn());
+
+    expect(res.send).toHaveBeenCalledWith(expected);
+    expect(res.json).not.toHaveBeenCalled();
+  });
+
   it("returns 402 JSON for payment-error", async () => {
     setupMockHttpServer({
       type: "payment-error",
