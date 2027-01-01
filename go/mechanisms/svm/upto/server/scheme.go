@@ -358,7 +358,10 @@ func (s *UptoSvmScheme) enrichBlockhashHints(ctx context.Context, extra map[stri
 	}
 
 	latest, err := rpc.New(s.config.RPCURL).GetLatestBlockhash(ctx, paymentchannels.BlockhashCommitment)
-	if err != nil || latest == nil {
+	if err != nil || latest == nil || latest.Value == nil {
+		delete(extra, upto.ExtraRecentBlockhash)
+		delete(extra, upto.ExtraLastValidBlockHeight)
+		delete(extra, upto.ExtraRecentSlot)
 		return
 	}
 
