@@ -250,6 +250,7 @@ class CompiledRoute:
     regex: re.Pattern[str]
     config: RouteConfig
     pattern: str = ""
+    literal_path: str = ""
 
 
 # ============================================================================

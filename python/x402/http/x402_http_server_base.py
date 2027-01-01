@@ -9,7 +9,7 @@ import dataclasses
 import html
 import logging
 import re
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from ..payment_flow import (
@@ -212,7 +212,13 @@ class x402HTTPServerBase:
         for pattern, config in normalized.items():
             verb, path, regex = self._parse_route_pattern(pattern)
             self._compiled_routes.append(
-                CompiledRoute(verb=verb, regex=regex, config=config, pattern=path)
+                CompiledRoute(
+                    verb=verb,
+                    regex=regex,
+                    config=config,
+                    pattern=path,
+                    literal_path=self._normalize_path(path),
+                )
             )
 
     def _parse_route_config(self, config: dict[str, Any]) -> RouteConfig:
@@ -373,14 +379,31 @@ class x402HTTPServerBase:
             return verb == upper_method or (verb == "*" and upper_method != "OPTIONS")
 
         def find_match(candidate: str) -> tuple[RouteConfig, str] | None:
-            for route in self._compiled_routes:
-                if route.regex.match(candidate) and verb_matches(route.verb):
-                    return route.config, route.pattern
-            if upper_method == "HEAD":
-                for route in self._compiled_routes:
-                    if route.regex.match(candidate) and route.verb == "GET":
-                        return route.config, route.pattern
-            return None
+            # A plain route whose text is the request path wins over patterns that also
+            # match it. Routes with a wildcard or parameter keep registration order, so a
+            # request can't pick one by sending its pattern text (e.g. "/reports/*").
+            def is_exact(route: CompiledRoute) -> bool:
+                return route.literal_path.lower() == candidate.lower()
+
+            def is_plain(route: CompiledRoute) -> bool:
+                return re.search(r"\*|\[[^\]]+\]|/:", route.pattern) is None
+
+            def find_route(verb_allowed: Callable[[str], bool]) -> CompiledRoute | None:
+                routes = [route for route in self._compiled_routes if verb_allowed(route.verb)]
+                matching = [route for route in routes if route.regex.match(candidate)]
+                return (
+                    next((route for route in matching if is_plain(route) and is_exact(route)), None)
+                    or next(iter(matching), None)
+                    or next((route for route in routes if is_exact(route)), None)
+                )
+
+            # An explicit HEAD route, even a wildcard, wins over the GET fallback.
+            matching_route = find_route(verb_matches)
+            if matching_route is None and upper_method == "HEAD":
+                matching_route = find_route(lambda verb: verb == "GET")
+            if matching_route is None:
+                return None
+            return matching_route.config, matching_route.pattern
 
         match = find_match(self._normalize_path(path))
         if match is not None:
