@@ -81,7 +81,8 @@ function sendInternalError(res: Response, error: unknown): void {
 }
 
 /**
- * Write a payment-error body without JSON-encoding a declared plain-text payload.
+ * Write a payment-error body. String bodies are sent as-is unless the media type is absent or
+ * ends in `/json` or `+json`; other bodies are JSON-encoded.
  *
  * @param res - The Express response to write to
  * @param response - Payment-error instructions from the HTTP resource server
@@ -93,9 +94,11 @@ function sendPaymentErrorBody(
   res: Response,
   response: { body?: unknown; headers: Record<string, string>; isHtml?: boolean },
 ): void {
-  const contentType = response.headers["Content-Type"] ?? response.headers["content-type"] ?? "";
-  const mediaType = contentType.split(";")[0]?.trim().toLowerCase();
-  if (response.isHtml || (mediaType === "text/plain" && typeof response.body === "string")) {
+  const contentType =
+    response.headers["Content-Type"] ?? response.headers["content-type"] ?? "application/json";
+  const mediaType = contentType.split(";")[0].trim().toLowerCase();
+  const isJson = mediaType.endsWith("/json") || mediaType.endsWith("+json");
+  if (response.isHtml || (typeof response.body === "string" && !isJson)) {
     res.send(response.body ?? "");
     return;
   }
