@@ -115,11 +115,8 @@ func (s *UptoEvmScheme) defaultMoneyConversion(amount string, network x402.Netwo
 		return x402.AssetAmount{}, err
 	}
 
-	extra := map[string]interface{}{
-		"name":                assetInfo.Name,
-		"version":             assetInfo.Version,
-		"assetTransferMethod": "permit2",
-	}
+	extra := evm.DefaultAssetExtra(assetInfo)
+	extra["assetTransferMethod"] = "permit2"
 
 	return x402.AssetAmount{
 		Asset:  assetInfo.Asset,
@@ -163,13 +160,12 @@ func (s *UptoEvmScheme) EnhancePaymentRequirements(
 		requirements.Extra = make(map[string]interface{})
 	}
 
-	// Upto includes name/version for default assets and always sets permit2
+	// Upto includes name/version for default assets that need them and always sets permit2
 	if defaultAsset != nil {
-		if _, ok := requirements.Extra["name"]; !ok {
-			requirements.Extra["name"] = defaultAsset.Name
-		}
-		if _, ok := requirements.Extra["version"]; !ok {
-			requirements.Extra["version"] = defaultAsset.Version
+		for key, value := range evm.DefaultAssetExtra(defaultAsset) {
+			if _, ok := requirements.Extra[key]; !ok {
+				requirements.Extra[key] = value
+			}
 		}
 	}
 	requirements.Extra["assetTransferMethod"] = "permit2"
