@@ -75,7 +75,7 @@ export interface PaymentWrapperConfig {
     onBeforeExecution?: BeforeExecutionHook;
     /** Called after tool execution, before settlement */
     onAfterExecution?: AfterExecutionHook;
-    /** Called after successful settlement */
+    /** Called after successful settlement. Errors are logged without changing the tool result. */
     onAfterSettlement?: AfterSettlementHook;
   };
 
@@ -676,6 +676,23 @@ function buyerFacingReceipt(settlement: SettleResponse): SettleResponse {
 }
 
 /**
+ * A notification failure cannot undo a completed settlement.
+ *
+ * @param hook - Post-settlement callback.
+ * @param context - Tool context and successful settlement.
+ */
+async function runAfterSettlementHook(
+  hook: AfterSettlementHook,
+  context: SettlementContext,
+): Promise<void> {
+  try {
+    await hook(context);
+  } catch (error) {
+    console.warn("[x402] MCP onAfterSettlement hook failed", error);
+  }
+}
+
+/**
  * Settles payment after tool execution and attaches settlement metadata to the tool result.
  *
  * @param resourceServer - x402 resource server used to perform settlement.
@@ -724,7 +741,7 @@ async function settlePaymentResult(
           ...hookContext,
           settlement: settleResult,
         };
-        await config.hooks.onAfterSettlement(settlementContext);
+        await runAfterSettlementHook(config.hooks.onAfterSettlement, settlementContext);
       }
 
       return {
@@ -761,7 +778,7 @@ async function settlePaymentResult(
         ...hookContext,
         settlement: settleResult,
       };
-      await config.hooks.onAfterSettlement(settlementContext);
+      await runAfterSettlementHook(config.hooks.onAfterSettlement, settlementContext);
     }
 
     return {
