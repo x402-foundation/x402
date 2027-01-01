@@ -142,6 +142,9 @@ wrappedHandler := wrapper.Wrap(func(ctx context.Context, req *mcp.CallToolReques
 mcpServer.AddTool(tool, wrappedHandler)
 ```
 
+Hook contexts carry `Payer`, as reported by the facilitator: from the verify response or, for flows that
+settle before the handler, from that settlement. It is empty if the facilitator does not report one.
+
 ### Utilities
 
 #### Error Handling

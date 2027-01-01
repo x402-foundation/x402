@@ -2202,3 +2202,199 @@ func TestPaymentWrapper_PaymentRequiredDoesNotMutateConfigAccepts(t *testing.T) 
 		t.Fatalf("expected facilitator verify on retry, got %d", verifyCalls)
 	}
 }
+
+// mockFlowScheme serves every asset transfer method through a single payment flow.
+type mockFlowScheme struct {
+	mockSchemeNetworkServer
+	flow x402.PaymentFlowName
+}
+
+func (m *mockFlowScheme) PaymentFlows() map[string]x402.PaymentFlowConfig {
+	return map[string]x402.PaymentFlowConfig{
+		x402.SDKDefaultAssetTransferMethod: {
+			Supported: []x402.PaymentFlowName{m.flow},
+			Default:   m.flow,
+		},
+	}
+}
+
+// payerOf returns the address that signed the payment, as set by paidBy.
+func payerOf(t *testing.T, payloadBytes []byte) string {
+	t.Helper()
+	var payload types.PaymentPayload
+	if err := json.Unmarshal(payloadBytes, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	return payload.Payload["from"].(string)
+}
+
+// paidBy creates the MCP request of a tool call paid by the given address.
+func paidBy(from string) *mcp.CallToolRequest {
+	payload := types.PaymentPayload{
+		X402Version: 2,
+		Accepted:    types.PaymentRequirements{Scheme: "cash", Network: "x402:cash", Amount: "1000", PayTo: "test-recipient"},
+		Payload:     map[string]interface{}{"from": from},
+	}
+	return makeCallToolRequest(nil, mcp.Meta{MCP_PAYMENT_META_KEY: payload})
+}
+
+// newPayerServer creates a resource server backed by a facilitator with the given responses.
+func newPayerServer(
+	t *testing.T,
+	flow x402.PaymentFlowName,
+	verify func(payer string) *x402.VerifyResponse,
+	settle func(payer string) *x402.SettleResponse,
+) *x402.X402ResourceServer {
+	t.Helper()
+	facilitator := &mockFacilitatorClient{
+		verifyFunc: func(ctx context.Context, payloadBytes []byte, requirementsBytes []byte) (*x402.VerifyResponse, error) {
+			return verify(payerOf(t, payloadBytes)), nil
+		},
+		settleFunc: func(ctx context.Context, payloadBytes []byte, requirementsBytes []byte) (*x402.SettleResponse, error) {
+			return settle(payerOf(t, payloadBytes)), nil
+		},
+	}
+	server := x402.Newx402ResourceServer(
+		x402.WithFacilitatorClient(facilitator),
+		x402.WithSchemeServer("x402:cash", &mockFlowScheme{mockSchemeNetworkServer{scheme: "cash"}, flow}),
+	)
+	if err := server.Initialize(context.Background()); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	return server
+}
+
+func payerConfig(hooks *PaymentWrapperHooks) PaymentWrapperConfig {
+	return PaymentWrapperConfig{
+		Accepts: []types.PaymentRequirements{
+			{Scheme: "cash", Network: "x402:cash", Amount: "1000", PayTo: "test-recipient"},
+		},
+		Hooks: hooks,
+	}
+}
+
+func verifyReportingPayer(payer string) *x402.VerifyResponse {
+	return &x402.VerifyResponse{IsValid: true, Payer: payer}
+}
+
+func verifyReportingNoPayer(string) *x402.VerifyResponse {
+	return &x402.VerifyResponse{IsValid: true}
+}
+
+func settleReportingPayer(payer string) *x402.SettleResponse {
+	return &x402.SettleResponse{Success: true, Transaction: "0xtx", Network: "x402:cash", Payer: payer}
+}
+
+func settleReportingNoPayer(string) *x402.SettleResponse {
+	return &x402.SettleResponse{Success: true, Transaction: "0xtx", Network: "x402:cash"}
+}
+
+func TestPaymentWrapper_PayerReachesEveryHook(t *testing.T) {
+	tests := []struct {
+		name     string
+		flow     x402.PaymentFlowName
+		verify   func(payer string) *x402.VerifyResponse
+		settle   func(payer string) *x402.SettleResponse
+		expected string
+	}{
+		{"verify response", x402.PaymentFlowAuthorization, verifyReportingPayer, settleReportingNoPayer, "0xalice"},
+		{"before-handler settlement of a flow without verify", x402.PaymentFlowUpfront, verifyReportingNoPayer, settleReportingPayer, "0xalice"},
+		{"facilitator that reports none", x402.PaymentFlowAuthorization, verifyReportingNoPayer, settleReportingNoPayer, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			seen := map[string]string{}
+			before := BeforeExecutionHook(func(c ServerHookContext) (bool, error) {
+				seen["before"] = c.Payer
+				return true, nil
+			})
+			after := AfterExecutionHook(func(c AfterExecutionContext) error {
+				seen["after"] = c.Payer
+				return nil
+			})
+			afterSettle := AfterSettlementHook(func(c SettlementContext) error {
+				seen["settlement"] = c.Payer
+				return nil
+			})
+			server := newPayerServer(t, tt.flow, tt.verify, tt.settle)
+			wrapped := NewPaymentWrapper(server, payerConfig(&PaymentWrapperHooks{
+				OnBeforeExecution: &before,
+				OnAfterExecution:  &after,
+				OnAfterSettlement: &afterSettle,
+			})).Wrap(func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "success"}}}, nil
+			})
+
+			if _, err := wrapped(context.Background(), paidBy("0xalice")); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			for _, hook := range []string{"before", "after", "settlement"} {
+				if got, ok := seen[hook]; !ok || got != tt.expected {
+					t.Errorf("%s hook payer = %q (called: %t), want %q", hook, got, ok, tt.expected)
+				}
+			}
+		})
+	}
+}
+
+func TestPaymentWrapper_PayerReachesOnAfterSettlementWhenHandlerSkipped(t *testing.T) {
+	server := newPayerServer(t, x402.PaymentFlowAuthorization, verifyReportingPayer, settleReportingNoPayer)
+	server.OnAfterVerify(func(c x402.VerifyResultContext) (*x402.AfterVerifyResult, error) {
+		return &x402.AfterVerifyResult{
+			SkipHandler: true,
+			Response:    &x402.SkipHandlerDirective{Body: "refunded"},
+		}, nil
+	})
+	var seen *string
+	afterSettle := AfterSettlementHook(func(c SettlementContext) error {
+		seen = &c.Payer
+		return nil
+	})
+	handlerCalled := false
+	wrapped := NewPaymentWrapper(server, payerConfig(&PaymentWrapperHooks{
+		OnAfterSettlement: &afterSettle,
+	})).Wrap(func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		handlerCalled = true
+		return &mcp.CallToolResult{}, nil
+	})
+
+	if _, err := wrapped(context.Background(), paidBy("0xalice")); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if handlerCalled {
+		t.Error("tool handler should not run on SkipHandler")
+	}
+	if seen == nil || *seen != "0xalice" {
+		t.Errorf("OnAfterSettlement payer = %v, want 0xalice", seen)
+	}
+}
+
+func TestPaymentWrapper_HookLimitsCallsPerPayer(t *testing.T) {
+	calls := map[string]int{}
+	limit := BeforeExecutionHook(func(c ServerHookContext) (bool, error) {
+		calls[c.Payer]++
+		return calls[c.Payer] <= 1, nil
+	})
+	server := newPayerServer(t, x402.PaymentFlowAuthorization, verifyReportingPayer, settleReportingNoPayer)
+	tool := NewPaymentWrapper(server, payerConfig(&PaymentWrapperHooks{
+		OnBeforeExecution: &limit,
+	})).Wrap(func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "success"}}}, nil
+	})
+
+	for _, call := range []struct {
+		payer   string
+		isError bool
+	}{{"0xalice", false}, {"0xbob", false}, {"0xalice", true}} {
+		result, err := tool(context.Background(), paidBy(call.payer))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if result.IsError != call.isError {
+			t.Errorf("call by %s: IsError = %t, want %t", call.payer, result.IsError, call.isError)
+		}
+	}
+}

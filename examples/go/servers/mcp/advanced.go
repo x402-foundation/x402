@@ -109,13 +109,7 @@ func runAdvanced() error {
 	// Shared hooks for all paid tools
 	beforeHook := mcp.BeforeExecutionHook(func(context mcp.ServerHookContext) (bool, error) {
 		fmt.Printf("\n🔧 [Hook] Before execution: %s\n", context.ToolName)
-		if context.PaymentPayload.Payload != nil {
-			if auth, ok := context.PaymentPayload.Payload["authorization"].(map[string]interface{}); ok {
-				if from, ok := auth["from"].(string); ok {
-					fmt.Printf("   Payment from: %s\n", from)
-				}
-			}
-		}
+		fmt.Printf("   Payment from: %s\n", context.Payer)
 		fmt.Printf("   Amount: %s\n", context.PaymentRequirements.Amount)
 		return true, nil // Continue execution
 	})

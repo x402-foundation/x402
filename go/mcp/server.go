@@ -143,6 +143,7 @@ func (w *PaymentWrapper) Wrap(handler ToolHandler) ToolHandler {
 			Arguments:           args,
 			PaymentRequirements: requirements,
 			PaymentPayload:      payload,
+			Payer:               verifyResp.Payer,
 		}
 
 		// SkipHandler: bypass the tool, settle inline, do not create a cancel dispatcher.
@@ -169,6 +170,9 @@ func (w *PaymentWrapper) Wrap(handler ToolHandler) ToolHandler {
 				Flow:         flow,
 				Result:       settleResp,
 				Requirements: requirements,
+			}
+			if hookCtx.Payer == "" {
+				hookCtx.Payer = settleResp.Payer
 			}
 		}
 

@@ -678,7 +678,7 @@ Register hooks in the `PaymentWrapperConfig.hooks` object when creating a paymen
     import x402mcp "github.com/x402-foundation/x402/go/v2/mcp"
 
     beforeExec := x402mcp.BeforeExecutionHook(func(ctx x402mcp.ServerHookContext) (bool, error) {
-      if isRateLimited(ctx.PaymentPayload.Payer) {
+      if ctx.Payer == "" || isRateLimited(ctx.Payer) {
         return false, nil // Abort execution
       }
       return true, nil

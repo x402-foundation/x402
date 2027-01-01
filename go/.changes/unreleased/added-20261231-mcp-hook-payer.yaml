@@ -1,0 +1,3 @@
+kind: added
+body: 'Added `Payer` to `mcp.ServerHookContext`, so `OnBeforeExecution`, `OnAfterExecution` and `OnAfterSettlement` receive the payer reported by the facilitator: from the verify response or, for flows that settle before the handler, from that settlement. It is empty if the facilitator does not report one.'
+time: 2026-12-31T12:30:00Z
