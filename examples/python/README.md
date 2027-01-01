@@ -24,6 +24,7 @@ uv run python main.py
 - **[servers/fastapi/](./servers/fastapi/)** - FastAPI server with payment middleware
 - **[servers/flask/](./servers/flask/)** - Flask server with payment middleware
 - **[servers/upfront/](./servers/upfront/)** - `exact` scheme with `upfront` payment flow (settle before handler)
+- **[servers/upto/](./servers/upto/)** - `upto` scheme with usage-based settlement
 - **[servers/custom/](./servers/custom/)** - Manual payment handling
 - **[servers/advanced/](./servers/advanced/)** - Dynamic pricing, hooks, and more
 
