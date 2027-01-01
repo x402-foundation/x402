@@ -304,7 +304,7 @@ func (f *fakeRefundContext) RecoverSession(_ context.Context, _ types.PaymentReq
 	}
 	return f.recovered, nil
 }
-func (f *fakeRefundContext) ProcessCorrectivePaymentRequired(_ context.Context, _ string, _ []types.PaymentRequirements, _ *types.PaymentRequirements) (bool, error) {
+func (f *fakeRefundContext) ProcessCorrectivePaymentRequired(_ context.Context, _ string, _ []types.PaymentRequirements) (bool, error) {
 	return false, nil
 }
 

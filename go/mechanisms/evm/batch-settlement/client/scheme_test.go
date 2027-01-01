@@ -1433,7 +1433,7 @@ func TestReadChannelStateFromExtra_MissingFieldsReturnsFalse(t *testing.T) {
 
 func TestProcessCorrective_UnrelatedReason(t *testing.T) {
 	scheme := NewBatchSettlementEvmScheme(&mockSigner{address: "0x1"}, nil)
-	ok, err := scheme.ProcessCorrectivePaymentRequired(context.Background(), "other_reason", nil, nil)
+	ok, err := scheme.ProcessCorrectivePaymentRequired(context.Background(), "other_reason", nil)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -1448,7 +1448,6 @@ func TestProcessCorrective_NoBatchedAccept(t *testing.T) {
 		context.Background(),
 		batchsettlement.ErrCumulativeAmountMismatch,
 		[]types.PaymentRequirements{{Scheme: "exact"}},
-		nil,
 	)
 	if err != nil || ok {
 		t.Fatalf("expected (false, nil), got (%v, %v)", ok, err)
@@ -1466,7 +1465,6 @@ func TestProcessCorrective_FallsBackToOnChain(t *testing.T) {
 		context.Background(),
 		batchsettlement.ErrCumulativeAmountMismatch,
 		[]types.PaymentRequirements{req},
-		nil,
 	)
 	if err != nil {
 		t.Fatalf("err: %v", err)
@@ -1495,7 +1493,6 @@ func TestProcessCorrective_RecoverFromSignatureBadCharged(t *testing.T) {
 		context.Background(),
 		batchsettlement.ErrCumulativeAmountMismatch,
 		[]types.PaymentRequirements{req},
-		nil,
 	)
 	if err != nil || ok {
 		t.Fatalf("expected (false, nil), got (%v, %v)", ok, err)
@@ -1521,7 +1518,6 @@ func TestProcessCorrective_RecoverFromSignatureChargedBeyondSigned(t *testing.T)
 		context.Background(),
 		batchsettlement.ErrCumulativeAmountMismatch,
 		[]types.PaymentRequirements{req},
-		nil,
 	)
 	if ok {
 		t.Fatal("charged > signed should refuse")
@@ -1569,7 +1565,6 @@ func TestProcessCorrective_RejectsContractRejectedSignatureForms(t *testing.T) {
 				context.Background(),
 				batchsettlement.ErrCumulativeAmountMismatch,
 				[]types.PaymentRequirements{gotReq},
-				nil,
 			)
 			if recErr != nil || ok != tc.want {
 				t.Fatalf("got (%v, %v), want ok=%v", ok, recErr, tc.want)
@@ -1664,7 +1659,6 @@ func TestProcessCorrective_RecoverFromSignatureNoReadCapability(t *testing.T) {
 		context.Background(),
 		batchsettlement.ErrCumulativeAmountMismatch,
 		[]types.PaymentRequirements{req},
-		nil,
 	)
 	if ok {
 		t.Fatal("no read capability should not recover")
@@ -1911,6 +1905,47 @@ func TestOnPaymentResponse_PreservesCachedChargeWhenOlderServerPutsPaidChannelSt
 	}
 }
 
+func TestOnPaymentResponse_TreatsNullChannelStateAsAbsentWhenOlderServerMisplacedSnapshot(t *testing.T) {
+	signer := newCountingReadSigner(t)
+	storage := NewInMemoryClientChannelStorage()
+	client := NewBatchSettlementEvmScheme(signer, &BatchSettlementEvmSchemeOptions{Storage: storage})
+	accepted := defaultRequirements()
+	channelId := localChannelId(t, client, accepted)
+	cached := &BatchSettlementClientContext{Balance: "10000", ChargedCumulativeAmount: "2000"}
+	if err := storage.Set(channelId, cached); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := SignVoucher(context.Background(), signer, channelId, "3000", testNetwork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted.Extra["channelState"] = nil
+	first := defaultRequirements()
+	first.Asset = "0x2222222222222222222222222222222222222222"
+	first.Extra["channelState"] = map[string]interface{}{"channelId": channelId, "chargedCumulativeAmount": "3000"}
+	first.Extra["voucherState"] = map[string]interface{}{"signedMaxClaimable": signed.MaxClaimableAmount, "signature": signed.Signature}
+
+	result, err := client.OnPaymentResponse(context.Background(), x402.PaymentResponseContext{
+		PaymentPayload: types.PaymentPayload{X402Version: 2, Payload: voucherPayload()},
+		Requirements:   accepted,
+		PaymentRequired: &types.PaymentRequired{
+			X402Version: 2,
+			Error:       batchsettlement.ErrCumulativeAmountMismatch,
+			Accepts:     []types.PaymentRequirements{first, accepted},
+		},
+	})
+	if err != nil || result.Recovered {
+		t.Fatalf("got (%+v, %v), want no recovery", result, err)
+	}
+	got, err := storage.Get(channelId)
+	if err != nil || !reflect.DeepEqual(got, cached) {
+		t.Fatalf("cached charge changed: %+v (err %v)", got, err)
+	}
+	if len(signer.reads) != 0 {
+		t.Fatalf("unexpected onchain reads: %+v", signer.reads)
+	}
+}
+
 func TestOnPaymentResponse_SkipsRecoveryWhenCorrective402OmitsPaidChannel(t *testing.T) {
 	signer := newCountingReadSigner(t)
 	client := NewBatchSettlementEvmScheme(signer, nil)
@@ -1999,7 +2034,7 @@ func TestRefundContextAdapter(t *testing.T) {
 	if cfg.Payer != signer.Address() {
 		t.Fatalf("BuildChannelConfig.Payer = %s", cfg.Payer)
 	}
-	ok, err := a.ProcessCorrectivePaymentRequired(context.Background(), "x", nil, nil)
+	ok, err := a.ProcessCorrectivePaymentRequired(context.Background(), "x", nil)
 	if err != nil || ok {
 		t.Fatalf("got (%v, %v)", ok, err)
 	}

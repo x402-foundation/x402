@@ -492,11 +492,19 @@ func (c *BatchSettlementEvmScheme) OnPaymentResponse(
 	}
 
 	if prCtx.PaymentRequired != nil {
+		accepts, err := correctiveAccepts(
+			prCtx.PaymentRequired.Error,
+			c.BuildChannelConfig,
+			prCtx.Requirements,
+			prCtx.PaymentRequired.Accepts,
+		)
+		if err != nil {
+			return x402.PaymentResponseResult{}, fmt.Errorf("process corrective payment required: %w", err)
+		}
 		recovered, err := c.ProcessCorrectivePaymentRequired(
 			ctx,
 			prCtx.PaymentRequired.Error,
-			prCtx.PaymentRequired.Accepts,
-			&prCtx.Requirements,
+			accepts,
 		)
 		if err != nil {
 			return x402.PaymentResponseResult{}, fmt.Errorf("process corrective payment required: %w", err)
@@ -674,15 +682,13 @@ func (c *BatchSettlementEvmScheme) RecoverSession(ctx context.Context, requireme
 // client's cumulative base is out of sync. It validates the server-provided
 // ChannelState (under accept.Extra) against onchain data and updates the local
 // session, falling back to pure onchain recovery if no recovery data is sent.
-// When accepted (the original payment requirements) is non-nil, only the accept
-// on the same network that derives the same channel id is used; malformed
-// alternatives are skipped. When nil, the first batched accept is used.
+// It uses the first batch-settlement option. OnPaymentResponse recovers the
+// channel that was paid.
 // Returns true when the session was resynced and the request can be retried.
 func (c *BatchSettlementEvmScheme) ProcessCorrectivePaymentRequired(
 	ctx context.Context,
 	errorReason string,
 	accepts []types.PaymentRequirements,
-	accepted *types.PaymentRequirements,
 ) (bool, error) {
 	// The corrective recovery handshake arrives under two reasons:
 	//   - batchsettlement.ErrCumulativeAmountMismatch — resource-server-emitted
@@ -695,42 +701,13 @@ func (c *BatchSettlementEvmScheme) ProcessCorrectivePaymentRequired(
 		return false, nil
 	}
 
-	var channelId string
-	if accepted != nil {
-		config, err := c.BuildChannelConfig(*accepted)
-		if err != nil {
-			return false, fmt.Errorf("build channel config: %w", err)
-		}
-		channelId, err = batchsettlement.ComputeChannelId(config, accepted.Network)
-		if err != nil {
-			return false, fmt.Errorf("compute channel id: %w", err)
-		}
-	}
-
 	// Find the batched accept
 	var accept *types.PaymentRequirements
 	for i := range accepts {
-		candidate := &accepts[i]
-		if candidate.Scheme != batchsettlement.SchemeBatched {
-			continue
-		}
-		if accepted == nil {
-			accept = candidate
+		if accepts[i].Scheme == batchsettlement.SchemeBatched {
+			accept = &accepts[i]
 			break
 		}
-		if candidate.Network != accepted.Network {
-			continue
-		}
-		candidateConfig, err := c.BuildChannelConfig(*candidate)
-		if err != nil {
-			continue
-		}
-		candidateChannelId, err := batchsettlement.ComputeChannelId(candidateConfig, candidate.Network)
-		if err != nil || candidateChannelId != channelId {
-			continue
-		}
-		accept = candidate
-		break
 	}
 	if accept == nil {
 		return false, nil
@@ -738,23 +715,69 @@ func (c *BatchSettlementEvmScheme) ProcessCorrectivePaymentRequired(
 
 	chargedStr, signedStr, sig, ok := readChannelStateFromExtra(accept.Extra)
 	if !ok {
-		// Older servers only enriched the first option on the network. A misplaced
-		// snapshot isn't evidence that this channel has no outstanding voucher.
-		if _, hasChannelState := accept.Extra["channelState"]; accepted != nil && !hasChannelState {
-			for _, other := range accepts {
-				channelState, _ := other.Extra["channelState"].(map[string]interface{})
-				if other.Scheme == batchsettlement.SchemeBatched &&
-					other.Network == accept.Network &&
-					channelState["channelId"] == channelId {
-					return false, nil
-				}
-			}
-		}
 		// No signature-based recovery data — fall back to onchain recovery
 		return c.recoverFromOnChainState(ctx, *accept)
 	}
 
 	return c.recoverFromSignature(ctx, *accept, chargedStr, signedStr, sig)
+}
+
+// correctiveAccepts selects the paid channel from a corrective 402.
+// A nil result means recovery must be skipped.
+func correctiveAccepts(
+	errorReason string,
+	buildConfig func(types.PaymentRequirements) (batchsettlement.ChannelConfig, error),
+	paid types.PaymentRequirements,
+	accepts []types.PaymentRequirements,
+) ([]types.PaymentRequirements, error) {
+	if errorReason != batchsettlement.ErrCumulativeAmountMismatch &&
+		errorReason != batchsettlement.ErrCumulativeBelowClaimed {
+		return accepts, nil
+	}
+
+	config, err := buildConfig(paid)
+	if err != nil {
+		return nil, fmt.Errorf("build channel config: %w", err)
+	}
+	channelId, err := batchsettlement.ComputeChannelId(config, paid.Network)
+	if err != nil {
+		return nil, fmt.Errorf("compute channel id: %w", err)
+	}
+
+	channelIdOf := func(r types.PaymentRequirements) string {
+		if r.Scheme != batchsettlement.SchemeBatched || r.Network != paid.Network {
+			return ""
+		}
+		candidateConfig, err := buildConfig(r)
+		if err != nil {
+			return ""
+		}
+		id, err := batchsettlement.ComputeChannelId(candidateConfig, r.Network)
+		if err != nil {
+			return ""
+		}
+		return id
+	}
+
+	for i := range accepts {
+		if channelIdOf(accepts[i]) != channelId {
+			continue
+		}
+		if accepts[i].Extra["channelState"] == nil {
+			// Older servers only enriched the first option on the network. A misplaced
+			// snapshot isn't evidence that this channel has no outstanding voucher.
+			for _, other := range accepts {
+				channelState, _ := other.Extra["channelState"].(map[string]interface{})
+				if other.Scheme == batchsettlement.SchemeBatched &&
+					other.Network == paid.Network &&
+					channelState["channelId"] == channelId {
+					return nil, nil
+				}
+			}
+		}
+		return accepts[i : i+1], nil
+	}
+	return nil, nil
 }
 
 // readChannelStateFromExtra extracts the corrective-402 recovery fields from
@@ -1016,8 +1039,8 @@ func (a *refundContextAdapter) BuildChannelConfig(requirements types.PaymentRequ
 func (a *refundContextAdapter) RecoverSession(ctx context.Context, requirements types.PaymentRequirements) (*BatchSettlementClientContext, error) {
 	return a.scheme.RecoverSession(ctx, requirements)
 }
-func (a *refundContextAdapter) ProcessCorrectivePaymentRequired(ctx context.Context, errorReason string, accepts []types.PaymentRequirements, accepted *types.PaymentRequirements) (bool, error) {
-	return a.scheme.ProcessCorrectivePaymentRequired(ctx, errorReason, accepts, accepted)
+func (a *refundContextAdapter) ProcessCorrectivePaymentRequired(ctx context.Context, errorReason string, accepts []types.PaymentRequirements) (bool, error) {
+	return a.scheme.ProcessCorrectivePaymentRequired(ctx, errorReason, accepts)
 }
 
 func isAtomicAmountString(s string) bool {
