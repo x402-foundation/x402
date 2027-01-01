@@ -188,6 +188,12 @@ paid = create_payment_wrapper(
 )
 ```
 
+Hook contexts and the tool handler's `MCPToolContext` expose `payer`, the payer
+reported by the facilitator: from the verify response or, for flows that settle
+before the handler, from that settlement. It is `None` if the facilitator does
+not report one, and EVM addresses can differ in letter case, so normalize them
+before using them as a key.
+
 `on_before_execution` and `on_after_execution` may set the request's settlement
 amount within its verified ceiling. Amounts accept ASCII decimal strings or
 nonnegative integers; integers become decimal strings. Booleans, floats,

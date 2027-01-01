@@ -1,0 +1,1 @@
+Added `payer` to the context of the server hooks (`on_before_execution`, `on_after_execution`, `on_after_settlement`) and of the paid tool handler in the async, sync and FastMCP MCP payment wrappers. It is the payer reported by the facilitator: from the verify response or, for flows that settle before the handler, from that settlement.
