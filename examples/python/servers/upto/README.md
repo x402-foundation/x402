@@ -6,11 +6,11 @@ FastAPI server demonstrating usage-based billing with the `upto` scheme. The cli
 @app.get("/api/generate")
 async def generate(response: Response) -> dict[str, object]:
     tokens_used = run_model()
-    set_settlement_overrides(response, {"amount": f"{tokens_used * 100 / MAX_TOKENS:g}%"})
+    set_settlement_overrides(response, {"amount": f"{tokens_used * 100 / MAX_TOKENS:.2f}%"})
     return {...}
 ```
 
-`amount` accepts raw atomic units (`"50000"`), a percentage of the route maximum (`"50%"`) or a dollar price (`"$0.05"`). See [Upto](../../../../docs/schemes/upto.mdx) for the scheme and the supported formats.
+`amount` accepts raw atomic units (`"50000"`), a percentage of the route maximum with up to two decimals (`"50%"`) or a dollar price (`"$0.05"`). See [Upto](../../../../docs/schemes/upto.mdx) for the scheme and the supported formats.
 
 ## Prerequisites
 

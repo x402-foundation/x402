@@ -53,7 +53,7 @@ app.add_middleware(PaymentMiddlewareASGI, routes=routes, server=server)
 async def generate(response: Response) -> dict[str, object]:
     # Stand-in for real metering: LLM tokens, bytes served, compute time, etc.
     tokens_used = random.randint(0, MAX_TOKENS)
-    charged = f"{tokens_used * 100 / MAX_TOKENS:g}%"
+    charged = f"{tokens_used * 100 / MAX_TOKENS:.2f}%"
 
     # Settle a share of the authorized maximum instead of the full amount.
     set_settlement_overrides(response, {"amount": charged})
