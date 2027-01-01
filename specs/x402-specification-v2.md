@@ -247,10 +247,63 @@ The `SettleResponse` schema contains the following fields:
 | `errorReason` | `string`  | Optional | Error reason if settlement failed (omitted if successful)             |
 | `errorMessage` | `string`  | Optional | Human-readable explanation of `errorReason`                          |
 | `payer`       | `string`  | Optional | Address of the payer's wallet                                         |
-| `transaction` | `string`  | Required | Blockchain transaction hash (empty string if no transaction was broadcast; MUST be non-empty when `errorReason` is `settlement_pending` — see §9 Error Handling) |
+| `transaction` | `string`  | Required | Blockchain transaction hash, or scheme-defined settlement reference string (see 5.3.3; empty string if no transaction was broadcast; MUST be non-empty when `errorReason` is `settlement_pending` — see §9 Error Handling) |
+| `reference`   | `object`  | Optional | Typed settlement reference, carried beside `transaction` (see 5.3.3) |
 | `network`     | `string`  | Required | Blockchain network identifier in CAIP-2 format                        |
 | `amount`      | `string`  | Optional | The actual amount settled in atomic units (omitted if not applicable) |
 | `extensions`  | `object`  | Optional | Protocol extensions data                                              |
+
+### 5.3.3 Settlement Reference
+
+`SettleResponse.transaction` is defined as a blockchain transaction hash, but some scheme bindings place other values in it: `batch-settlement` voucher responses return `""`, `clearing` returns a payment digest, and a processor binding may return a processor identifier. A reader that assumes `transaction` is always an on-chain transaction hash cannot tell these apart.
+
+The optional `reference` object names what the settlement reference is. It is carried beside `transaction` and does not replace it. `transaction` keeps its current definition, and a reader that does not understand `reference` ignores it.
+
+```json
+{
+  "success": true,
+  "transaction": "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+  "network": "eip155:84532",
+  "payer": "0x857b06519E91e3A54538791bDbb0E22373e36b66",
+  "reference": {
+    "type": "tx_hash",
+    "value": "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+  }
+}
+```
+
+| Field Name  | Type     | Required | Description |
+| ----------- | -------- | -------- | ----------- |
+| `type`      | `string` | Required | What the reference is. One of the closed set below |
+| `value`     | `string` | Conditional | The reference value, in the canonical form for its `type`. Required unless `type` is `none`; MUST be omitted when `type` is `none` |
+| `scheme`    | `string` | Conditional | Required when `type` is `commitment`. Versioned identifier of the scheme that defines how and where the commitment is redeemed |
+| `algorithm` | `string` | Conditional | Required when `type` is `clearing_digest`. Digest algorithm |
+| `issuer`    | `string` | Conditional | Required when `type` is `psp_reference`. Versioned identifier of the processor format that issued the reference (e.g., `stripe/v1`), as defined by its binding |
+
+`reference.type` is a closed set:
+
+- `tx_hash`: an on-chain transaction identifier on the response's CAIP-2 `network`, in that network's canonical form: on `eip155:*`, lowercase `0x` followed by 64 hex characters; on `solana:*`, the 64-byte transaction signature encoded in base58 as carried by Solana's `signature`. Networks with no defined canonical form grade as unknown.
+- `commitment`: a scheme-defined value that is redeemed later, such as a batch voucher or a commitment carried in a transaction, in the canonical form defined by the binding named in `scheme`.
+- `clearing_digest`: a digest of an off-chain clearing record as defined by its clearing binding (for the clearing scheme in `specs/schemes/clearing/scheme_clearing_base.md` §4.4, `requestDigest = SHA-256(encodePayRequest(req))` encoded as lowercase `0x` followed by 64 hex characters).
+- `psp_reference`: a payment processor reference, in the canonical form defined by the processor binding named in `issuer`.
+- `none`: settled, with no reference to give, stated explicitly.
+
+**Network validity.** Every `SettleResponse` MUST carry a `network` that is a valid [CAIP-2](https://github.com/ChainAgnostic/CAIPs/blob/master/CAIPs/caip-2.md) identifier, written `namespace:reference`, where the whole `namespace` matches `[-a-z0-9]{3,8}` and the whole `reference` matches `[-_a-zA-Z0-9]{1,32}`. A reader MUST hold a `SettleResponse` as malformed if its `network` is absent or is not a valid CAIP-2 identifier, before interpreting `reference` or grading the reference, whether `reference` is present or omitted and for every `reference.type`, including `none`. Every well-formed `solana:*` network uses the `tx_hash` canonical form defined for `solana:*` above; if a well-formed network defines no canonical form for a known `reference.type`, the reader grades the reference as unknown under rule 7. Having a canonical form for a reference does not establish that the named network exists.
+
+**Empty vs blank.** In this section and in the `settlement_pending` requirement of section 9, a `transaction` is *empty* only when it is exactly `""`, and is *blank* when it is empty or consists only of whitespace. A `SettleResponse` with `errorReason: settlement_pending` MUST carry a non-blank `transaction`; a reader MUST hold that response as malformed if its `transaction` is blank, even when a valid `reference` is present. If `reference` is omitted beside a blank `transaction`, the reference grades as unknown under rule 2, and that blank `transaction` names nothing to look up. A `none` reference under rule 4 requires `transaction` to be exactly `""`, and rule 5 allows `commitment` without a matching transaction only when `transaction` is exactly `""`; a whitespace-only `transaction` does not satisfy either exception. A reader MUST NOT trim `transaction` or normalize it before checking or comparing it.
+
+Rules:
+
+1. **Outcome first.** A reader MUST determine the settlement outcome from `success` and `errorReason` before interpreting `reference` or `transaction`. `settlement_pending` is non-terminal (see section 9). The presence of `reference`, or of a non-empty `transaction`, is never a claim that settlement succeeded. The reference only names what to look up.
+2. **Unknown type.** If `reference` is omitted, `reference.type` is omitted, or `reference.type` is not in the closed set, a reader MUST grade the reference as unknown. A reader MUST NOT treat an omitted or unlisted type as `tx_hash`. `none` is a declared absence and is not the same as an omitted `reference`.
+3. **Where `reference` is present.** A binding that emits `reference` MUST include it on every `SettleResponse` whose `transaction` is non-empty (including responses with `success: false` and responses with `errorReason: settlement_pending`), and on every settled (`success: true`) response whose scheme defines a `commitment` or `none` beside an empty `transaction`. A `SettleResponse` that omits `reference` remains valid, and its reference grades unknown.
+4. **`none`.** `none` is valid only when `success` is `true`. A reader that finds `none` beside `success: false`, beside a non-empty `transaction`, with `value` present, or with any qualifier field (`scheme`, `algorithm`, or `issuer`) present MUST hold the response as malformed. Beside `success: false`, an empty `transaction` means no transaction was broadcast, which is not a declared absence of a reference.
+5. **Agreement with `transaction`.** When `reference` is present and `reference.type` is `tx_hash`, `clearing_digest`, or `psp_reference`, `transaction` MUST be non-empty; finding one of these types beside an empty `transaction` MUST be held as malformed. `commitment` MAY appear beside an empty `transaction`. Whenever `reference.type` is not `none` and `transaction` is non-empty, each field is first checked on its own for the canonical form of `reference.type` under rule 6, and then `reference.value` and `transaction` MUST be byte-equal; nothing is normalized to make them agree. If they disagree, a reader MUST hold the response as malformed and MUST NOT resolve the disagreement toward either field.
+6. **Required `value` and canonical form.** When `reference.type` is in the closed set and is not `none`, `reference.value` MUST be present and non-empty; an absent or empty `value` MUST be held as malformed. Each `reference.type`, together with `network` where the type is network-scoped, has one canonical form. Acceptance is accept-or-hold: a reader MUST accept a value (in `reference.value` and, when non-empty, in `transaction`) only if it is already in that canonical form, and MUST NOT lowercase, pad, strip, or re-encode a value before comparing or looking it up. A value that is not in canonical form MUST be held as malformed, which is distinct from both settled and failed. If `SettleResponse.network` disagrees with the request's `PaymentRequirements.network`, or with the network scoped by the reference, a reader MUST hold the response as malformed and MUST NOT resolve the disagreement toward either side.
+7. **Missing qualifier.** If a conditional field required by `type` (`scheme`, `algorithm`, or `issuer`) is absent, a reference names a `scheme`, `algorithm`, or `issuer` the reader does not recognize, or a recognized binding or network defines no canonical form, the reader MUST grade the reference as unknown (not malformed).
+8. **Check method.** `reference` names what identifies the settlement. How a reader later checks it, such as reading transfer fields, verifying a payment proof, or confirming with a view key, is a check method of that observation. It is not a `reference.type`, and it is not part of `SettleResponse`. Observation states produced by checking the reference (such as `verified`, `pending`, `stale`, `unknown`, or `refused`) belong in the reader's evidence record, never in `SettleResponse`.
+
+A response held as malformed under these rules MUST NOT be graded as settled or as failed on the basis of its reference.
 
 ### 5.4 VerifyResponse Schema
 
@@ -610,7 +663,7 @@ The optional `invalidMessage` and `errorMessage` fields provide human-readable d
 - **`invalid_transaction_state`**: Blockchain transaction failed or was rejected
 - **`unexpected_verify_error`**: Unexpected error occurred during payment verification
 - **`unexpected_settle_error`**: Unexpected error occurred during payment settlement
-- **`settlement_pending`**: The settlement transaction was broadcast but its confirmation could not be established (e.g. a node/RPC error or timeout while waiting for the receipt). Facilitators MAY return this **non-terminal** code — the transaction may still confirm on chain. A `SettleResponse` with this `errorReason` MUST carry a non-empty `transaction` (the broadcast hash) and `network` so the caller can reconcile on chain before deciding whether to retry.
+- **`settlement_pending`**: The settlement transaction was broadcast but its confirmation could not be established (e.g. a node/RPC error or timeout while waiting for the receipt). Facilitators MAY return this **non-terminal** code — the transaction may still confirm on chain. A `SettleResponse` with this `errorReason` MUST carry a non-empty `transaction` (the settlement reference value defined by the scheme; see section 5.3.3) and `network` so the caller can reconcile before deciding whether to retry. The non-empty `transaction` names what to look up and is not a claim that settlement succeeded. When the response carries `reference`, section 5.3.3 applies, including on `settlement_pending` rows.
 
 ## 10. Security Considerations
 
