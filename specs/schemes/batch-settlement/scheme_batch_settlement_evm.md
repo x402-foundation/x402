@@ -334,7 +334,7 @@ Successful paid responses distinguish onchain transfers from offchain charges:
       "refundNonce": "1",
       "chargedCumulativeAmount": "3900"
     },
-    "commitmentId": "0xabc123...channelId:4000"
+    "commitmentId": "0xabc123...channelId:3900"
   }
 }
 ```
