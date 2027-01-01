@@ -4,6 +4,8 @@
 
 The A2A transport implements x402 payment flows over the Agent-to-Agent protocol using JSON-RPC messages and task-based state management. This enables AI agents to monetize their services through on-chain cryptocurrency payments within the A2A framework, leveraging the protocol's task lifecycle and metadata system for payment coordination.
 
+**Scope.** The examples in this document use A2A 0.3 JSON-RPC framing (`message/send`, task states such as `input-required`, the `X-A2A-Extensions` activation header) and declare the a2a-x402 extension URI `https://github.com/google-a2a/a2a-x402/v0.1`.
+
 ## Payment Required Signaling
 
 The server agent indicates payment is required using A2A's task state `input-required` with payment metadata.
@@ -20,10 +22,12 @@ The server agent indicates payment is required using A2A's task state `input-req
   "result": {
     "kind": "task",
     "id": "task-123",
+    "contextId": "ctx-001",
     "status": {
       "state": "input-required",
       "message": {
         "kind": "message",
+        "messageId": "msg-001",
         "role": "agent",
         "parts": [
           {
@@ -79,6 +83,8 @@ Clients send payment data using the A2A message metadata with task correlation.
   "id": "req-003",
   "params": {
     "message": {
+      "kind": "message",
+      "messageId": "msg-002",
       "taskId": "task-123",
       "role": "user",
       "parts": [
@@ -139,10 +145,12 @@ Servers communicate payment settlement results using task status updates with se
   "result": {
     "kind": "task",
     "id": "task-123",
+    "contextId": "ctx-001",
     "status": {
       "state": "completed",
       "message": {
         "kind": "message",
+        "messageId": "msg-003",
         "role": "agent",
         "parts": [
           { "kind": "text", "text": "Payment successful. Your image is ready." }
@@ -162,10 +170,17 @@ Servers communicate payment settlement results using task status updates with se
     },
     "artifacts": [
       {
-        "kind": "image",
+        "artifactId": "artifact-001",
         "name": "generated-image.png",
-        "mimeType": "image/png",
-        "data": "base64-encoded-image-data"
+        "parts": [
+          {
+            "kind": "file",
+            "file": {
+              "mimeType": "image/png",
+              "bytes": "base64-encoded-image-data"
+            }
+          }
+        ]
       }
     ]
   }
@@ -181,10 +196,12 @@ Servers communicate payment settlement results using task status updates with se
   "result": {
     "kind": "task",
     "id": "task-123",
+    "contextId": "ctx-001",
     "status": {
       "state": "failed",
       "message": {
         "kind": "message",
+        "messageId": "msg-004",
         "role": "agent",
         "parts": [
           {
@@ -244,10 +261,12 @@ Task state transitions to `failed` with detailed error information in metadata:
 {
   "kind": "task",
   "id": "task-123",
+  "contextId": "ctx-001",
   "status": {
     "state": "failed",
     "message": {
       "kind": "message",
+      "messageId": "msg-005",
       "role": "agent",
       "parts": [
         {
