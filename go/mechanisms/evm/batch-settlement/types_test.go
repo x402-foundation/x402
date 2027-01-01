@@ -509,6 +509,7 @@ func TestPaymentResponseExtra_RoundTrip(t *testing.T) {
 			SignedMaxClaimable: "200",
 			Signature:          "0xdeadbeef",
 		},
+		CommitmentId: "0xabc:200",
 	}
 	out := e.ToMap()
 	parsed, err := PaymentResponseExtraFromMap(out)
@@ -517,6 +518,9 @@ func TestPaymentResponseExtra_RoundTrip(t *testing.T) {
 	}
 	if parsed.ChargedAmount != e.ChargedAmount {
 		t.Fatalf("ChargedAmount = %q, want %q", parsed.ChargedAmount, e.ChargedAmount)
+	}
+	if parsed.CommitmentId != e.CommitmentId {
+		t.Fatalf("CommitmentId = %q, want %q", parsed.CommitmentId, e.CommitmentId)
 	}
 	if !reflect.DeepEqual(parsed.ChannelState, e.ChannelState) {
 		t.Fatalf("ChannelState mismatch:\nwant %+v\ngot  %+v", e.ChannelState, parsed.ChannelState)

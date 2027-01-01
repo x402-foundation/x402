@@ -182,6 +182,7 @@ def handle_before_settle(
             extra=payment_response_extra(
                 channel_state_extra(current, current.charged_cumulative_amount),
                 charged_amount=requirements.amount,
+                commitment_id=f"{current.channel_id}:{current.signed_max_claimable}",
             ),
         )
     )
@@ -510,6 +511,7 @@ def handle_enrich_settlement_response(
     }
     if is_deposit_payload(raw):
         out["chargedAmount"] = ctx.requirements.amount
+        out["commitmentId"] = f"{channel.channel_id}:{channel.signed_max_claimable}"
     return out
 
 

@@ -86,17 +86,21 @@ def payment_response_extra(
     channel_state: dict[str, Any],
     charged_amount: str | None = None,
     charge_count: int | None = None,
+    commitment_id: str | None = None,
 ) -> dict[str, Any]:
     """Build payment-response ``extra`` with a stable key order.
 
     Self-managed paid responses are ``channelState`` then ``chargedAmount``.
     Facilitator-managed adds ``chargeCount``. Refunds omit ``chargedAmount``.
+    Responses that commit a voucher end with ``commitmentId``.
     """
     out: dict[str, Any] = {"channelState": channel_state}
     if charged_amount is not None:
         out["chargedAmount"] = charged_amount
     if charge_count is not None:
         out["chargeCount"] = charge_count
+    if commitment_id is not None:
+        out["commitmentId"] = commitment_id
     return out
 
 

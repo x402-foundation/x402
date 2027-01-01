@@ -1228,6 +1228,9 @@ func TestSettleManaged_IncrementsChargeCount(t *testing.T) {
 	if extraInt(resp, "chargeCount") != 3 {
 		t.Fatalf("chargeCount = %d", extraInt(resp, "chargeCount"))
 	}
+	if got := extraString(resp.Extra, "commitmentId"); got != channelId+":2000" {
+		t.Fatalf("commitmentId = %q, want %s:2000", got, channelId)
+	}
 }
 
 func TestSettleManaged_RefundWithoutConsent(t *testing.T) {
@@ -1517,6 +1520,9 @@ func TestSettleManaged_PartialRefundKeepsRow(t *testing.T) {
 		reqs, nil, nil)
 	if err != nil || !resp.Success {
 		t.Fatalf("got %+v %v", resp, err)
+	}
+	if _, ok := resp.Extra["commitmentId"]; ok {
+		t.Fatalf("refund must omit commitmentId: %+v", resp.Extra)
 	}
 	got, _ := store.Get(context.Background(), channelId)
 	if got == nil {
@@ -1958,6 +1964,29 @@ func TestSettleManagedDeposit_KeepsHigherRefundNonceAndWithdrawRequestedAt(t *te
 	got, _ := store.Get(context.Background(), channelId)
 	if got.RefundNonce != 5 || got.WithdrawRequestedAt != 77 || got.Balance != "1500" || got.ChargedCumulativeAmount != "1000" {
 		t.Fatalf("stored refundNonce=%d withdrawRequestedAt=%d balance=%q charged=%q", got.RefundNonce, got.WithdrawRequestedAt, got.Balance, got.ChargedCumulativeAmount)
+	}
+}
+
+func TestSettleManagedDeposit_ReturnsCommitmentId(t *testing.T) {
+	store := storage.NewInMemoryChannelStorage[*FacilitatorChannel]()
+	auth := managedAuthorizer()
+	cfg := managedConfig(auth.addr, "0b")
+	channelId := mustChannelId(t, cfg)
+	seedManagedChannel(t, store, storedManagedChannel(cfg, channelId, &channelFields{
+		ChargedCumulativeAmount: "0", Balance: "500",
+	}))
+	deps := boundManagedDeps(t, store, store, auth, depositSignerWithBalances(t, 500, 1500), channelId)
+
+	resp, err := SettleManaged(context.Background(), deps, signedManagedDeposit(t, cfg, channelId), managedRequirements(auth.addr), nil, nil)
+	if err != nil || !resp.Success {
+		t.Fatalf("got %+v %v", resp, err)
+	}
+	state, _ := resp.Extra["channelState"].(map[string]interface{})
+	if extraString(state, "channelId") != channelId {
+		t.Fatalf("channelState.channelId = %v, want %s", state["channelId"], channelId)
+	}
+	if got := extraString(resp.Extra, "commitmentId"); got != channelId+":1000" {
+		t.Fatalf("commitmentId = %q, want %s:1000", got, channelId)
 	}
 }
 

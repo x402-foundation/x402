@@ -329,9 +329,11 @@ class TestPaymentResponseExtra:
                 channel_id="0xabc", balance="1000", total_claimed="100"
             ),
             voucher_state=VoucherStateExtra(signed_max_claimable="100", signature="0xdead"),
+            commitment_id="0xabc:100",
         )
         d = r.to_dict()
         assert d["chargedAmount"] == "100"
+        assert d["commitmentId"] == "0xabc:100"
         assert PaymentResponseExtra.from_dict(d) == r
 
     def test_empty_dict_round_trip(self):

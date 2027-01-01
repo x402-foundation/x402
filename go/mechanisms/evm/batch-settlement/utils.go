@@ -39,6 +39,11 @@ type CachedChannelOnchain struct {
 	OnchainSyncedAt     int64
 }
 
+// CommitmentId is the settlement commitment identifier for an accepted voucher.
+func CommitmentId(channelId, maxClaimableAmount string) string {
+	return channelId + ":" + maxClaimableAmount
+}
+
 // ComputeChannelId computes the chain-bound channel ID from a ChannelConfig
 // via EIP-712 hashTypedData. The networkOrChainID argument may be either a
 // CAIP-2 network identifier (e.g. "eip155:84532") or a numeric chain id as

@@ -846,6 +846,7 @@ func handleBeforeSettle(s *BatchSettlementEvmScheme, ctx x402.SettleContext) (*x
 			&reqAmount,
 			nil,
 		)
+		skipExtra.CommitmentId = batchsettlement.CommitmentId(outcome.Current.ChannelId, outcome.Current.SignedMaxClaimable)
 		return &x402.BeforeHookResult{
 			Skip: true,
 			SkipResult: &x402.SettleResponse{
@@ -1325,6 +1326,7 @@ func handleEnrichSettlementResponse(s *BatchSettlementEvmScheme, ctx x402.Settle
 	}
 	if batchsettlement.IsDepositPayload(payload) {
 		out["chargedAmount"] = ctx.Requirements.GetAmount()
+		out["commitmentId"] = batchsettlement.CommitmentId(channel.ChannelId, channel.SignedMaxClaimable)
 	}
 	return out, nil
 }

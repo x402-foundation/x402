@@ -3477,7 +3477,7 @@ describe("BatchSettlementEvmScheme — onBeforeSettle", () => {
       lastRequestTimestamp: 0,
     });
 
-    const paymentPayload = buildVoucherPayload(channelId, "1000", config);
+    const paymentPayload = buildVoucherPayload(channelId, "1500", config);
     await reservePending(server, paymentPayload, makeRequirements({ amount: "1000" }));
 
     const result = (await server.schemeHooks.onBeforeSettle!({
@@ -3504,11 +3504,17 @@ describe("BatchSettlementEvmScheme — onBeforeSettle", () => {
       refundNonce: "0",
       chargedCumulativeAmount: "1000",
     });
+    expect(Object.keys(result?.result.extra ?? {})).toEqual([
+      "channelState",
+      "chargedAmount",
+      "commitmentId",
+    ]);
+    expect(result?.result.extra?.commitmentId).toBe(`${channelId}:1500`);
 
     const updated = await storage.get(channelId);
     expect(updated?.network).toBe(NETWORK);
     expect(updated?.chargedCumulativeAmount).toBe("1000");
-    expect(updated?.signedMaxClaimable).toBe("1000");
+    expect(updated?.signedMaxClaimable).toBe("1500");
     expect(updated?.onchainSyncedAt).toBeGreaterThan(123);
     expect(server.readRequestContext(paymentPayload)).toBeUndefined();
   });
@@ -3815,6 +3821,7 @@ describe("BatchSettlementEvmScheme — onAfterSettle", () => {
         chargedCumulativeAmount: "1000",
       },
       chargedAmount: "1000",
+      commitmentId: `${channelId}:1000`,
     });
   });
 

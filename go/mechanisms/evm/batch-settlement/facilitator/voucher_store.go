@@ -543,6 +543,7 @@ func settleManagedVoucher(
 	chargeCount := outcome.Current.ChargeCount
 	channelState := storage.ChannelStateExtra(outcome.Current.Base(), &outcome.Current.ChargedCumulativeAmount)
 	extra := storage.PaymentResponseExtra(channelState, &chargedAmt, &chargeCount)
+	extra.CommitmentId = batchsettlement.CommitmentId(channelState.ChannelId, outcome.Current.SignedMaxClaimable)
 	return &x402.SettleResponse{
 		Success:     true,
 		Transaction: "",
@@ -655,12 +656,14 @@ func settleManagedDeposit(
 		chargeCount := outcome.Current.ChargeCount
 		cs := channelStateFromMap(merged)
 		extra := storage.PaymentResponseExtra(cs, &chargedAmt, &chargeCount)
+		extra.CommitmentId = batchsettlement.CommitmentId(cs.ChannelId, outcome.Current.SignedMaxClaimable)
 		settled.Extra = extra.ToMap()
 		return settled, nil
 	}
 	chargedAmt := requirements.Amount
 	chargeCount := outcome.Current.ChargeCount
 	extra := storage.PaymentResponseExtra(channelState, &chargedAmt, &chargeCount)
+	extra.CommitmentId = batchsettlement.CommitmentId(channelState.ChannelId, outcome.Current.SignedMaxClaimable)
 	merged := copyExtra(settled.Extra)
 	for k, v := range extra.ToMap() {
 		merged[k] = v

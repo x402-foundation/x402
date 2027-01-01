@@ -1425,6 +1425,9 @@ func TestBeforeSettleHook_VoucherSkipsAndUpdates(t *testing.T) {
 	if res == nil || !res.Skip || res.SkipResult == nil || !res.SkipResult.Success {
 		t.Fatalf("got %+v", res)
 	}
+	if got := res.SkipResult.Extra["commitmentId"]; got != fx.channelId+":20" {
+		t.Fatalf("commitmentId = %v, want %s:20", got, fx.channelId)
+	}
 	got, _ := s.GetSession(fx.channelId)
 	if got == nil || got.ChargedCumulativeAmount != "20" {
 		t.Fatalf("session not updated: %+v", got)
@@ -2447,6 +2450,50 @@ func TestAfterSettleHook_RejectsMalformedChannelState(t *testing.T) {
 				t.Fatalf("session = %+v", got)
 			}
 		})
+	}
+}
+
+func TestEnrichSettlementResponse_CommitmentIdOnDepositNotRefund(t *testing.T) {
+	s := NewBatchSettlementEvmScheme("0xreceiver", nil)
+	id, _ := batchsettlement.ComputeChannelId(testConfig(), "eip155:8453")
+	seedSession(t, s, id, sampleSession(id, "0"))
+	reserveDepositPending(t, s, id, "p-deposit")
+	depositCtx, deposit := depositAfterSettleCtx(id)
+	s.MergeRequestContext(deposit, BatchSettlementRequestContext{
+		ChannelId:            id,
+		PendingId:            "p-deposit",
+		ReservationCommitted: reservationFlag(true),
+	})
+	if err := s.AfterSettleHook()(depositCtx); err != nil {
+		t.Fatalf("AfterSettle: %v", err)
+	}
+	out, err := s.EnrichSettlementResponse(depositCtx)
+	if err != nil {
+		t.Fatalf("enrich deposit: %v", err)
+	}
+	if got := out["commitmentId"]; got != id+":100" {
+		t.Fatalf("deposit commitmentId = %v, want %s:100", got, id)
+	}
+
+	refund := &stubPayload{data: map[string]interface{}{
+		"type":          "refund",
+		"channelConfig": batchsettlement.ChannelConfigToMap(testConfig()),
+		"voucher":       map[string]interface{}{"channelId": id, "maxClaimableAmount": "100", "signature": "0xsig"},
+		"amount":        "100",
+	}}
+	s.RememberChannelSnapshot(refund, sampleSession(id, "10"))
+	out, err = s.EnrichSettlementResponse(x402.SettleResultContext{
+		SettleContext: x402.SettleContext{Payload: refund, Requirements: batchedReqs()},
+		Result:        &x402.SettleResponse{Success: true},
+	})
+	if err != nil {
+		t.Fatalf("enrich refund: %v", err)
+	}
+	if out == nil {
+		t.Fatal("expected refund enrichment")
+	}
+	if _, ok := out["commitmentId"]; ok {
+		t.Fatalf("refund enrichment must omit commitmentId: %+v", out)
 	}
 }
 

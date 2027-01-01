@@ -171,6 +171,9 @@ type BatchSettlementPaymentResponseExtra struct {
 	ChargeCount   *int                              `json:"chargeCount,omitempty"`
 	ChannelState  *BatchSettlementChannelStateExtra `json:"channelState,omitempty"`
 	VoucherState  *BatchSettlementVoucherStateExtra `json:"voucherState,omitempty"`
+	// CommitmentId identifies the voucher a successful voucher or deposit settle
+	// accepted, as `channelId:maxClaimableAmount`. Omitted on refunds.
+	CommitmentId string `json:"commitmentId,omitempty"`
 }
 
 // BatchSettlementPaymentRequirementsExtra is the typed shape of the `extra`
@@ -768,6 +771,9 @@ func (e *BatchSettlementPaymentResponseExtra) ToMap() map[string]interface{} {
 	if vsMap := e.VoucherState.ToMap(); vsMap != nil {
 		out["voucherState"] = vsMap
 	}
+	if e.CommitmentId != "" {
+		out["commitmentId"] = e.CommitmentId
+	}
 	return out
 }
 
@@ -805,6 +811,7 @@ func PaymentResponseExtraFromMap(data map[string]interface{}) (*BatchSettlementP
 		vs.Signature, _ = vsRaw["signature"].(string)
 		extra.VoucherState = vs
 	}
+	extra.CommitmentId, _ = data["commitmentId"].(string)
 	return extra, nil
 }
 
