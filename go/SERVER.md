@@ -651,7 +651,8 @@ routes := x402http.RoutesConfig{
 
 ```go
 server.OnAfterVerify(func(ctx VerifyResultContext) (*AfterVerifyResult, error) {
-    // The payer is reported by the facilitator's verify response
+    // The payer is reported by the facilitator's verify response. It can be empty
+    // in flows that skip verification before the handler, such as upfront and escrow.
     log.Printf("Verified payment from %s", ctx.Result.Payer)
     return nil, nil
 })
@@ -691,6 +692,8 @@ server.OnAfterVerify(func(ctx VerifyResultContext) (*AfterVerifyResult, error) {
 **Access Control:**
 ```go
 server.OnAfterVerify(func(ctx VerifyResultContext) (*AfterVerifyResult, error) {
+    // Result.Payer can be empty in flows that skip verification before the handler,
+    // such as upfront and escrow, so this check does not cover them.
     if isBlacklisted(ctx.Result.Payer) {
         return &AfterVerifyResult{
             Abort:  true,
