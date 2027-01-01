@@ -978,6 +978,108 @@ class TestOriginBinding:
                 "https://api.example.com/resource",
             )
 
+    @pytest.mark.parametrize(
+        ("response_url", "domain", "uri"),
+        [
+            (
+                "https://API.Example.com/resource",
+                "api.example.com",
+                "https://api.example.com/resource",
+            ),
+            (
+                "https://api.example.com:443/resource",
+                "api.example.com",
+                "https://api.example.com:443/resource",
+            ),
+            (
+                "https://bücher.example/resource",
+                "xn--bcher-kva.example",
+                "https://bücher.example/resource",
+            ),
+            (
+                "https://ΟΣ-test.example/resource",
+                "xn---test-qce2a.example",
+                "https://ΟΣ-test.example/resource",
+            ),
+        ],
+    )
+    def test_assert_siwx_challenge_bound_to_origin_canonicalizes_hosts(
+        self, response_url: str, domain: str, uri: str
+    ) -> None:
+        assert_siwx_challenge_bound_to_origin({"domain": domain, "uri": uri}, response_url)
+
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "https://example.com@attacker.com/x",
+            "https://example.com\\@attacker.com/x",
+            "https://example.com\\attacker.com/x",
+        ],
+    )
+    def test_assert_siwx_challenge_bound_to_origin_rejects_uri_with_userinfo_or_backslash(
+        self, uri: str
+    ) -> None:
+        with pytest.raises(ValueError, match="uri.*must not include credentials"):
+            assert_siwx_challenge_bound_to_origin(
+                {"domain": "attacker.com", "uri": uri},
+                "https://attacker.com/x",
+            )
+
+    @pytest.mark.parametrize(
+        "response_url",
+        [
+            "https://example.com@attacker.com/x",
+            "https://attacker.com\\@example.com/x",
+            "https://attacker.com\\example.com/x",
+        ],
+    )
+    def test_assert_siwx_challenge_bound_to_origin_rejects_response_url_with_userinfo_or_backslash(
+        self, response_url: str
+    ) -> None:
+        with pytest.raises(ValueError, match="response URL.*must not include credentials"):
+            assert_siwx_challenge_bound_to_origin(
+                {"domain": "example.com", "uri": "https://example.com/x"},
+                response_url,
+            )
+
+    @pytest.mark.parametrize(
+        "domain",
+        [
+            "@api.example",
+            "api.example?",
+            "api.example#",
+            "api.example.com/evil",
+            "user@api.example.com",
+            "api.example.com?x=1",
+            "api.example.com#frag",
+        ],
+    )
+    def test_assert_siwx_challenge_bound_to_origin_rejects_malformed_domain(
+        self, domain: str
+    ) -> None:
+        with pytest.raises(ValueError, match="domain.*does not match"):
+            assert_siwx_challenge_bound_to_origin(
+                {"domain": domain, "uri": "https://api.example.com/resource"},
+                "https://api.example.com/resource",
+            )
+
+    def test_assert_siwx_challenge_bound_to_origin_rejects_foreign_host(self) -> None:
+        with pytest.raises(ValueError, match="domain.*does not match"):
+            assert_siwx_challenge_bound_to_origin(
+                {"domain": "evil.example.com", "uri": "https://evil.example.com/resource"},
+                "https://api.example.com/resource",
+            )
+
+    def test_assert_siwx_challenge_bound_to_origin_rejects_port_mismatch(self) -> None:
+        with pytest.raises(ValueError, match="domain.*does not match"):
+            assert_siwx_challenge_bound_to_origin(
+                {
+                    "domain": "api.example.com:8443",
+                    "uri": "https://api.example.com:8443/resource",
+                },
+                "https://api.example.com/resource",
+            )
+
     @pytest.mark.asyncio
     async def test_client_hook_does_not_sign_when_origin_is_mismatched(self):
         account = Account.create()
