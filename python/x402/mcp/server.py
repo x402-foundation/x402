@@ -80,8 +80,8 @@ def create_payment_wrapper(
     Args:
         resource_server: An async ``x402ResourceServer`` instance configured
             with facilitator client and scheme registrations.
-        accepts: List of accepted ``PaymentRequirements``. The first entry is
-            used for verification and settlement.
+        accepts: List of accepted ``PaymentRequirements``. The entry matching
+            the submitted payment is used for verification and settlement.
         resource: Optional ``ResourceInfo`` metadata (url, description, mimeType).
             Defaults to ``mcp://tool/{function_name}``.
         hooks: Optional ``PaymentWrapperHooks`` for on_before_execution,

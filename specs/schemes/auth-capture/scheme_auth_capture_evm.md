@@ -86,7 +86,7 @@ Every other `extra` field means the same thing in all three, as its [`extra` ent
       "payTo": "0xReceiverAddress",
       "maxTimeoutSeconds": 60,
       "extra": {
-        "name": "USDC",
+        "name": "USD Coin",
         "version": "2",
         "authCaptureEscrow": "0xf96815976523E00e65Be8f34cA5e64b4f41EB19c",
         "captureAuthorizer": "0xOperatorAddress",

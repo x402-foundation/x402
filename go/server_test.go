@@ -1286,6 +1286,70 @@ func TestSettleOnCancel_SettlesOnceWhenRequirementsReturned(t *testing.T) {
 	}
 }
 
+func TestCancel_UsesContextFromOptions(t *testing.T) {
+	tests := []struct {
+		name    string
+		ctx     context.Context
+		wantErr error
+	}{
+		{name: "context from options", ctx: context.Background(), wantErr: nil},
+		{name: "dispatcher context by default", ctx: nil, wantErr: context.Canceled},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var hookErr, schemeErr, settleErr error
+			var transport interface{}
+			server := Newx402ResourceServer(
+				WithFacilitatorClient(&mockFacilitatorClient{
+					kinds: []SupportedKind{{X402Version: 2, Scheme: "upto", Network: "eip155:8453"}},
+					settle: func(ctx context.Context, _ []byte, _ []byte) (*SettleResponse, error) {
+						settleErr = ctx.Err()
+						return &SettleResponse{Success: true, Network: "eip155:8453"}, nil
+					},
+				}),
+				WithSchemeServer("eip155:8453", &mockSettleOnCancelScheme{
+					mockSchemeNetworkServer: mockSchemeNetworkServer{scheme: "upto"},
+					settleOnCancel: func(c VerifiedPaymentCanceledContext) (*types.PaymentRequirements, error) {
+						schemeErr = c.Ctx.Err()
+						reqs := c.Requirements.(types.PaymentRequirements)
+						return &reqs, nil
+					},
+				}),
+			)
+			if err := server.Initialize(context.Background()); err != nil {
+				t.Fatalf("Initialize: %v", err)
+			}
+			server.OnVerifiedPaymentCanceled(func(c VerifiedPaymentCanceledContext) error {
+				hookErr = c.Ctx.Err()
+				return nil
+			})
+			server.OnAfterSettle(func(c SettleResultContext) error {
+				transport = c.TransportContext
+				return nil
+			})
+
+			requirements := types.PaymentRequirements{Scheme: "upto", Network: "eip155:8453", Asset: "USDC", Amount: "1000000", PayTo: "0xrecipient"}
+			payload := types.PaymentPayload{X402Version: 2, Accepted: requirements, Payload: map[string]interface{}{}}
+			dispatcherCtx, cancel := context.WithCancel(WithSettleTransport(context.Background(), "transport"))
+			dispatcher := server.CreatePaymentCancellationDispatcher(dispatcherCtx, payload, requirements)
+			cancel()
+
+			if got := dispatcher.Cancel(VerifiedPaymentCancelOptions{Ctx: tt.ctx, Reason: CancellationReasonHandlerFailed}); got == nil {
+				t.Fatal("expected a cancel settle response")
+			}
+			if transport != "transport" {
+				t.Errorf("expected the settle transport of the dispatcher context, got %v", transport)
+			}
+			for step, err := range map[string]error{"hook": hookErr, "settleOnCancel": schemeErr, "settle": settleErr} {
+				if !errors.Is(err, tt.wantErr) {
+					t.Errorf("%s: expected context error %v, got %v", step, tt.wantErr, err)
+				}
+			}
+		})
+	}
+}
+
 func TestSettleOnCancel_SkipsWhenVoid(t *testing.T) {
 	ctx := context.Background()
 	var settleCalls int

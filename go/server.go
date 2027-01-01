@@ -683,8 +683,15 @@ func (s *x402ResourceServer) CreatePaymentCancellationDispatcherWithExtensions(
 	resolvedSettledPhases := settledPhases
 	dispatcher := &PaymentCancellationDispatcher{}
 	dispatcher.fire = func(opts VerifiedPaymentCancelOptions) *SettleResponse {
+		hookSettleCtx := settleCtx
+		if opts.Ctx != nil {
+			hookSettleCtx.Ctx = opts.Ctx
+			if transport := transportContextFrom(ctx); transport != nil {
+				hookSettleCtx.Ctx = WithSettleTransport(opts.Ctx, transport)
+			}
+		}
 		cancelCtx := VerifiedPaymentCanceledContext{
-			SettleContext:  settleCtx,
+			SettleContext:  hookSettleCtx,
 			Reason:         opts.Reason,
 			Err:            opts.Err,
 			ResponseStatus: opts.ResponseStatus,
@@ -702,7 +709,7 @@ func (s *x402ResourceServer) CreatePaymentCancellationDispatcherWithExtensions(
 			_ = lh.Hook(cancelCtx)
 		}
 
-		resp, unknown := s.settleOnCancelAfterHooks(ctx, payload, requirements, declaredExtensions, cancelCtx, scheme)
+		resp, unknown := s.settleOnCancelAfterHooks(payload, requirements, declaredExtensions, cancelCtx, scheme)
 		if unknown != nil {
 			dispatcher.unknown = unknown
 			return nil
@@ -718,7 +725,6 @@ var errCancelFacilitatorCallFailed = errors.New("cancel facilitator call failed"
 // and settles once when provided, including when no before-handler settle has
 // completed. The scheme decides whether cancel settle applies.
 func (s *x402ResourceServer) settleOnCancelAfterHooks(
-	ctx context.Context,
 	payload types.PaymentPayload,
 	requirements types.PaymentRequirements,
 	declaredExtensions map[string]interface{},
@@ -744,7 +750,7 @@ func (s *x402ResourceServer) settleOnCancelAfterHooks(
 	}
 
 	settleResp, settleErr := s.SettlePaymentWithExtensions(
-		ctx, payload, *cancelRequirements, nil, declaredExtensions, SettlePhaseCancel,
+		cancelCtx.Ctx, payload, *cancelRequirements, nil, declaredExtensions, SettlePhaseCancel,
 	)
 	if settleErr != nil {
 		log.Printf("[x402] Resource server settleOnCancel failed (%s): %v", label, settleErr)
