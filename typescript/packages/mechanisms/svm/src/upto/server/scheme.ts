@@ -255,6 +255,9 @@ export class UptoSvmScheme implements SchemeNetworkServer {
         extra.recentSlot = context.slot.toString();
       } catch {
         // Leave the fields out; the client falls back to its own RPC.
+        delete extra.recentBlockhash;
+        delete extra.lastValidBlockHeight;
+        delete extra.recentSlot;
       }
     }
 

@@ -179,6 +179,8 @@ export class ExactSvmScheme implements SchemeNetworkServer {
         extra.lastValidBlockHeight = value.lastValidBlockHeight.toString();
       } catch {
         // Leave the blockhash out; the client resolves one itself.
+        delete extra.recentBlockhash;
+        delete extra.lastValidBlockHeight;
       }
     }
 

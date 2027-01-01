@@ -69,15 +69,23 @@ describe("ExactSvmScheme — recent blockhash in the 402 challenge", () => {
     expect(req.extra?.feePayer).toBe("FeePay3r1111111111111111111111111111111111");
   });
 
-  it("omits the blockhash when the configured RPC fails", async () => {
+  it("drops previous blockhash hints when the configured RPC fails", async () => {
     getLatestBlockhashSend.mockRejectedValueOnce(new Error("RPC unavailable"));
     const scheme = new ExactSvmScheme({ rpcUrl: "https://rpc.example" });
+    const extra = Object.freeze({
+      recentBlockhash: "EZ3rST5dvHmbanh75jc4PuLfV96vp9fEYBVeNk4FfM1k",
+      lastValidBlockHeight: "12345",
+      memo: "invoice-42",
+    });
 
-    const req = await scheme.enhancePaymentRequirements(base as never, supportedKind as never, []);
+    const req = await scheme.enhancePaymentRequirements(
+      { ...base, extra } as never,
+      supportedKind as never,
+      [],
+    );
 
-    expect(req.extra?.recentBlockhash).toBeUndefined();
-    expect(req.extra?.lastValidBlockHeight).toBeUndefined();
-    expect(req.extra?.feePayer).toBe("FeePay3r1111111111111111111111111111111111");
+    expect(getLatestBlockhashSend).toHaveBeenCalledOnce();
+    expect(req.extra).toStrictEqual({ memo: extra.memo, feePayer: supportedKind.extra.feePayer });
   });
 });
 
@@ -107,13 +115,13 @@ describe("UptoSvmScheme — recent blockhash + slot in the 402 challenge", () =>
     payTo: "GsbwXfJraMomNxBcjK7xK2xQx5MQgQUF2k3wEX2Q9z3w",
     maxTimeoutSeconds: 300,
     extra: {},
-  };
+  } as const;
   const supportedKind = {
     x402Version: 2,
     scheme: "upto",
     network: SOLANA_DEVNET_CAIP2,
     extra: { feePayer: "FeePay3r1111111111111111111111111111111111" },
-  };
+  } as const;
 
   it("embeds recentBlockhash + recentSlot (from the same response) when an rpcUrl is configured", async () => {
     const scheme = new UptoSvmScheme({
@@ -139,19 +147,33 @@ describe("UptoSvmScheme — recent blockhash + slot in the 402 challenge", () =>
     expect(req.extra?.receiverAuthorizer).toBe(authorizer.address);
   });
 
-  it("omits the blockhash and slot when the configured RPC fails", async () => {
+  it("drops route and facilitator blockhash hints when the configured RPC fails", async () => {
     getLatestBlockhashSend.mockRejectedValueOnce(new Error("RPC unavailable"));
     const scheme = new UptoSvmScheme({
       receiverAuthorizerSigner: authorizer,
       rpcUrl: "https://rpc.example",
     });
+    const routeExtra = Object.freeze({
+      recentBlockhash: "EZ3rST5dvHmbanh75jc4PuLfV96vp9fEYBVeNk4FfM1k",
+      lastValidBlockHeight: "12345",
+      memo: "invoice-42",
+    });
+    const facilitatorExtra = Object.freeze({ ...supportedKind.extra, recentSlot: "98765" });
 
-    const req = await scheme.enhancePaymentRequirements(base as never, supportedKind as never, []);
+    const req = await scheme.enhancePaymentRequirements(
+      { ...base, extra: routeExtra },
+      { ...supportedKind, extra: facilitatorExtra },
+      [],
+    );
 
-    expect(req.extra?.recentBlockhash).toBeUndefined();
-    expect(req.extra?.lastValidBlockHeight).toBeUndefined();
-    expect(req.extra?.recentSlot).toBeUndefined();
-    expect(req.extra?.feePayer).toBe("FeePay3r1111111111111111111111111111111111");
-    expect(req.extra?.receiverAuthorizer).toBe(authorizer.address);
+    expect(getLatestBlockhashSend).toHaveBeenCalledOnce();
+    expect(req.extra).not.toHaveProperty("recentBlockhash");
+    expect(req.extra).not.toHaveProperty("lastValidBlockHeight");
+    expect(req.extra).not.toHaveProperty("recentSlot");
+    expect(req.extra).toMatchObject({
+      memo: routeExtra.memo,
+      feePayer: facilitatorExtra.feePayer,
+      receiverAuthorizer: authorizer.address,
+    });
   });
 });
