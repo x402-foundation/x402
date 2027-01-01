@@ -242,7 +242,11 @@ func executeRefund(
 			if attempt >= maxAttempts {
 				return nil, fmt.Errorf("refund failed: server returned 402 after %d attempt(s)", attempt)
 			}
-			recovered, recErr := scheme.ProcessCorrectivePaymentRequired(ctx, paymentRequired.Error, paymentRequired.Accepts)
+			accepts, recErr := correctiveAccepts(paymentRequired.Error, scheme.BuildChannelConfig, requirements, paymentRequired.Accepts)
+			var recovered bool
+			if recErr == nil {
+				recovered, recErr = scheme.ProcessCorrectivePaymentRequired(ctx, paymentRequired.Error, accepts)
+			}
 			if recErr != nil || !recovered {
 				reason := paymentRequired.Error
 				if reason == "" {
