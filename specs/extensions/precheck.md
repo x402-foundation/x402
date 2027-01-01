@@ -9,7 +9,7 @@ This specification defines two binding modes:
 - **Mode 1 (`receipt_first_eip3009_nonce`) — Normative & Conformance-Frozen:** For EIP-3009 (`transferWithAuthorization`) settlements, the verifier signs the clearance receipt first and the payer commits to `receiptDigest` as the EIP-3009 authorization `nonce`. The onchain `AuthorizationUsed(authorizer, nonce)` event then permanently binds the settlement to a receipt that existed prior to signing.
 - **Mode 2 (Non-EIP-3009 / Smart-Account & Nonce-First Bindings) — Informative / Follow-Up:** Reserved for settlement rails without a payer-chosen 32-byte `nonce` (for example, ERC-7579 / smart-account hooks verifying an EVM ECDSA/EIP-712 clearance attestation prior to ordinary ERC-20 `transfer`). Mode 2 conformance vectors are follow-up work.
 
-All 137 conformance vectors pinned by this specification cover **Mode 1** only.
+All 139 conformance vectors pinned by this specification cover **Mode 1** only.
 
 ---
 
@@ -145,7 +145,13 @@ A Mode 1 receipt MUST contain all of the following non-empty fields:
 - `resource`: Exact requested resource URL (`requestedUrl`).
 - `termsHash`: `"0x"` + 64 lowercase hex characters matching `SHA-256(JCS(accepted))`.
 - `verdict`: MUST equal `"approve"` for settlement binding (`"warn"`, `"deny"`, or unknown values fail with `NOT_APPROVED`).
-- `standing`: Evidence object `{ "outcome": "..." }`; `outcome` MUST equal `"pass"`.
+- `standing`: Evidence object `{ "outcome": "..." }`; `outcome` MUST equal `"pass"`. It MAY also carry `checks`, an array of names. Each name stands for one check the issuer completed before it wrote `outcome`. An issuer MUST NOT name a check it could not complete. Names defined here:
+  - `payto_spendable`: `accepted.payTo` is not an address that nobody can spend from, such as the zero address, a precompile or a burn address.
+  - `payto_keeps_payment`: the code of `accepted.payTo` was read, and a payment simulated to it on the latest block did not leave again in the same transaction.
+  - `payto_network_matches_payment`: the seller's `_x402-payto` record covers `accepted.network` for this address, under the rules in #4524.
+  - `payto_record_matches_file`: for `accepted.network`, the address in that record is also in the seller's `/.well-known/x402`.
+
+  Issuers MAY use other names. Verifiers do not judge `checks`. They return it to the buyer together with the result, as they do with `issuer`, and the buyer decides whether a missing name stops the payment.
 - `intentBinding`: Evidence object `{ "outcome": "...", "policyVersion": "sha256:<64-lowercase-hex>" }`; `outcome` MUST equal `"pass"` and `policyVersion` MUST equal `"sha256:" + lowercase_hex(SHA-256(JCS(policyObject)))`.
 - `payToProof`: Evidence object `{ "outcome": "..." }`; `outcome` MUST be one of `"verified"`, `"absent"`, `"unchecked"`, `"forwarded"`, or `"malformed"`. `"mismatch"` or any unknown outcome fails with `PAYTO_FAILED`. Outcomes are defined in the payout proof proposal (#4524), where a seller lists its payout addresses in a `_x402-payto` DNS TXT record and the quoted `payTo` is compared with it. Buyers MAY independently re-verify `payToProof` via public DNS lookup.
 - `checkedAt`: UNIX timestamp in seconds, as a JSON number with no fractional part, when the check was executed.
@@ -183,7 +189,7 @@ In the comparisons of `nonce`, `from`, `to` and `value` above, each side MUST be
 
 **Time before and after settlement.** Before settlement, whether the buyer is checking before it signs or another party (such as a resource server or facilitator) is checking a signed authorization, the verifier runs every check in the order of the result code table, using its current time in place of `settledAt`. At that stage the lower bound is not applied to the current time: the current time and `receipt.checkedAt` MUST each be no later than `receipt.expiry` (`OUTSIDE_RECEIPT_WINDOW`).
 
-**Before signing.** Before signing, the buyer requires `now + expected_settlement_latency < authorization.validBefore`, where `expected_settlement_latency` is at least one block time, or the chain's inclusion bound when that is longer. An EIP-3009 asset rejects settlement at or after `validBefore`, and `validBefore` cannot exceed `receipt.expiry`, so an authorization signed too late fails to settle and cannot settle outside the receipt window. This is a client rule. It adds no result code and no tolerance to any result code.
+**Before signing.** Before signing, the buyer requires both `authorization.validBefore <= receipt.expiry` and `now + expected_settlement_latency < authorization.validBefore`, where `expected_settlement_latency` is at least one block time, or the chain's inclusion bound when that is longer. An EIP-3009 asset rejects settlement at or after `validBefore`, so an authorization that meets both conditions cannot settle after `receipt.expiry`. This is a client rule. It adds no result code and no tolerance to any result code.
 
 A verifier that reuses the post-settlement check MAY do this by passing the later of its current time and `receipt.checkedAt` as `settledAt`. After settlement, `settledAt` is the timestamp of the block that settled the payment, and the full `[receipt.checkedAt, receipt.expiry]` rule applies. No clock allowance is applied to either bound. Any margin for clock differences belongs to the issuer: an issuer whose clock may differ from block time sets `checkedAt` early enough to cover it.
 
@@ -198,7 +204,7 @@ Once the client has released a signed `PaymentPayload` for a purchase and has no
 - If that `authorizationState` call returns `true` at any block, the client MUST NOT pay again for the same purchase unless the `accepted.asset` contract emitted `AuthorizationCanceled` for that `authorizer` and `nonce`. After that event the first authorization can no longer settle, and the client MAY sign a new one. Otherwise the client MUST treat the first payment as settled and SHOULD request the resource with the same `PaymentPayload`. Because a cancellation can lose the race to settlement, the emitted event decides, not the fact that the client sent a cancellation.
 - The client SHOULD read this state, and any `AuthorizationCanceled` event it relies on, at a block with the confirmation depth its own policy requires, and SHOULD persist the released `PaymentPayload` before sending it, so that the same rules hold after a restart and across concurrent attempts.
 
-The wait is bounded because `authorization.validBefore` cannot exceed `receipt.expiry`, and an asset that implements the optional EIP-3009 `cancelAuthorization` lets the client end it early. For an asset without it, only expiry applies. These rules bind the client across receipts. A verifier that sees one receipt and one authorization cannot detect a violation, so no result code is assigned to them.
+The wait is bounded because the buyer signs only when `authorization.validBefore <= receipt.expiry`, and an asset that implements the optional EIP-3009 `cancelAuthorization` lets the client end it early. For an asset without it, only expiry applies. These rules bind the client across receipts. A verifier that sees one receipt and one authorization cannot detect a violation, so no result code is assigned to them.
 
 ### 4. Issuer Key Discovery & Unified Artifact Retention
 
@@ -266,14 +272,14 @@ Checks run in the order of this table, and the first failure is the result.
 
 ## Conformance Test Suite
 
-The Mode 1 normative specification is backed by a **137-case**, zero-network, cross-language conformance suite (117 core vectors in `vectors.json` + 16 buyer-allowlist vectors in `buyer_list.json` + 4 policy-fetch vectors in `policy_fetch.json`), verified identically by independent Python (`check.py`) and Node.js (`check.mjs`) implementations:
+The Mode 1 normative specification is backed by a **139-case**, zero-network, cross-language conformance suite (119 core vectors in `vectors.json` + 16 buyer-allowlist vectors in `buyer_list.json` + 4 policy-fetch vectors in `policy_fetch.json`), verified identically by independent Python (`check.py`) and Node.js (`check.mjs`) implementations:
 
-- **Pinned commit:** [`1955161f0ea86e5605452d4e8fda727560ac2883`](https://github.com/babyblueviper1/invinoveritas/tree/1955161f0ea86e5605452d4e8fda727560ac2883/examples/payment-receipt/receipt-first)
+- **Pinned commit:** [`4d8bbe2f0a7a1b319590357c3cd38b5aba8d1118`](https://github.com/babyblueviper1/invinoveritas/tree/4d8bbe2f0a7a1b319590357c3cd38b5aba8d1118/examples/payment-receipt/receipt-first)
 - **SHA-256 digests:**
-  - `vectors.json` (117 cases): `0d1f5e9ba1c4b8d47800458e45a3942e189a3608493089dc05812e851622fdc0`
+  - `vectors.json` (119 cases): `43658c10c051fcabc616ac3c23296003ebcba00d971416678dfd8330bf8594a3`
   - `buyer_list.json` (16 cases): `198a84c57a786e755837ee365e8b31e58e6b5ea294cd0dc1063e01ecedb40c79`
   - `policy_fetch.json` (4 cases): `48b65caf5572137b7f1fe7314616bc157775c69269659217cc9c2205c8d2bc45`
-- **Scope:** All 137 vectors cover **Mode 1** (`receipt_first_eip3009_nonce`). Mode 2 conformance vectors are follow-up work.
+- **Scope:** All 139 vectors cover **Mode 1** (`receipt_first_eip3009_nonce`). Mode 2 conformance vectors are follow-up work.
 - **Reference SDK:** [`TyFuGotchu/valid8tion-x402`](https://github.com/TyFuGotchu/valid8tion-x402) (MIT).
 
 ---
