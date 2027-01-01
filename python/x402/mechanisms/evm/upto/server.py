@@ -5,11 +5,8 @@ from collections.abc import Callable
 from ....schemas import AssetAmount, Network, PaymentRequirements, Price, SupportedKind
 from ....schemas.helpers import convert_to_token_amount, parse_money
 from ..constants import SCHEME_UPTO
-from ..default_assets import find_default_asset, get_default_asset
-from ..utils import (
-    get_asset_info,
-    parse_amount,
-)
+from ..default_assets import default_asset_extra, find_default_asset, get_default_asset
+from ..utils import parse_amount
 
 MoneyParser = Callable[[str | int | float, str], AssetAmount | None]
 
@@ -76,10 +73,7 @@ class UptoEvmScheme:
         if not requirements.asset:
             requirements.asset = get_default_asset(str(requirements.network))["asset"]
 
-        try:
-            asset_info = get_asset_info(str(requirements.network), requirements.asset)
-        except ValueError:
-            asset_info = None
+        asset_info = find_default_asset(requirements.asset, str(requirements.network))
 
         if "." in requirements.amount:
             if asset_info is None:
@@ -96,8 +90,8 @@ class UptoEvmScheme:
         requirements.extra["assetTransferMethod"] = "permit2"
 
         if asset_info is not None:
-            requirements.extra.setdefault("name", asset_info.get("name"))
-            requirements.extra.setdefault("version", asset_info.get("version"))
+            for key, value in default_asset_extra(asset_info).items():
+                requirements.extra.setdefault(key, value)
 
         # Copy facilitatorAddress from supportedKind.extra (required for upto)
         kind_extra = supported_kind.extra or {}
@@ -122,16 +116,8 @@ class UptoEvmScheme:
         asset = get_default_asset(network, symbol)
         token_amount = convert_to_token_amount(amount, asset["decimals"])
 
-        extra: dict = {
-            "assetTransferMethod": "permit2",
-        }
-        if asset.get("name"):
-            extra["name"] = asset["name"]
-        if asset.get("version"):
-            extra["version"] = asset["version"]
-
         return AssetAmount(
             amount=str(token_amount),
             asset=asset["asset"],
-            extra=extra,
+            extra={**default_asset_extra(asset), "assetTransferMethod": "permit2"},
         )

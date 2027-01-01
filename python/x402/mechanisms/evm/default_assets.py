@@ -6,7 +6,7 @@ suffixed prices such as ``"1 USDT"`` via core ``parse_money``.
 
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from .v1.constants import V1_NETWORK_CHAIN_IDS
 
@@ -551,3 +551,29 @@ def find_default_asset(asset: str, network: str) -> ExactDefaultAssetInfo | None
         if entry["asset"].lower() == normalized:
             return entry
     return None
+
+
+def default_asset_extra(asset_info: ExactDefaultAssetInfo) -> dict[str, Any]:
+    """``extra`` fields a client needs to pay with a known default asset.
+
+    EIP-3009 tokens always need name/version for their transferWithAuthorization domain.
+    Permit2 tokens only need them if the token supports EIP-2612 (for gasless permit signing).
+    Omitting name/version for permit2 tokens signals the client to skip EIP-2612 and use
+    ERC-20 approval gas sponsoring instead.
+
+    Args:
+        asset_info: Default asset entry.
+
+    Returns:
+        EIP-712 domain and transfer method fields for ``extra``.
+    """
+    atm = asset_info.get("asset_transfer_method")
+    include_eip712_domain = not atm or asset_info.get("supports_eip2612", False)
+
+    extra: dict[str, Any] = {}
+    if include_eip712_domain:
+        extra["name"] = asset_info["name"]
+        extra["version"] = asset_info["version"]
+    if atm:
+        extra["assetTransferMethod"] = atm
+    return extra
