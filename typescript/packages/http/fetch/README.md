@@ -46,7 +46,7 @@ Wraps the native fetch API to handle 402 Payment Required responses automaticall
 
 - `fetch`: The fetch function to wrap (typically `globalThis.fetch`)
 - `client`: An x402Client instance with registered payment schemes
-- `options.validatePaidResponse`: Optional check of the final non-402 response after a payment attempt on both the ordinary and recovery paths, including HTTP errors and responses without a payment receipt. The callback receives a `Response.clone()`, so the returned response body stays unread. Callback rejection throws `PaidResponseValidationError` — carrying the original response and its `PAYMENT-RESPONSE` header — without paying again. Omit to keep existing behavior.
+- `options.validatePaidResponse`: Optional check of the final non-402 response after a payment attempt on both the ordinary and recovery paths, including HTTP errors and responses without a payment receipt. The callback receives a `Response.clone()`, so the returned response body stays unread. Callback rejection throws `PaidResponseValidationError` — carrying the original response and its `PAYMENT-RESPONSE` header — without paying again. It does not run when an `onPaymentRequired` hook's retry succeeds, because no payment was attempted. Omit to keep existing behavior.
 
 HTTP errors may still have been paid upfront, and a missing receipt does not prove nonpayment. This example leaves HTTP error handling to the caller before validating successful JSON responses.
 
