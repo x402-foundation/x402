@@ -439,6 +439,7 @@ const VALID_MCP_TRANSPORTS = new Set(["streamable-http", "sse"]);
  *   - `info.input.type` must be "http" or "mcp"
  *   - HTTP: if `method` is present it must be GET/POST/PUT/PATCH/DELETE/HEAD
  *   - HTTP body methods: `bodyType` must be "json" | "form-data" | "text"
+ *   - HTTP: `bodyType` must not be set with a query method, and must be set with a body method
  *   - MCP: `toolName` (string) and `inputSchema` (object) are required
  *   - MCP: if `transport` is present it must be "streamable-http" | "sse"
  *
@@ -490,6 +491,10 @@ export function validateDiscoveryExtensionSpec(
           `info.input.bodyType is set but method "${String(method)}" is not a body method (POST, PUT, PATCH)`,
         );
       }
+    } else if (VALID_BODY_METHODS.has(method as string)) {
+      errors.push(
+        `info.input.bodyType is required for body method "${String(method)}" (json, form-data, text)`,
+      );
     }
   }
 
@@ -511,6 +516,21 @@ export function validateDiscoveryExtensionSpec(
   }
 
   return errors.length === 0 ? { valid: true } : { valid: false, errors };
+}
+
+/**
+ * Validates an extension before it is catalogued: the protocol invariants first, then
+ * `info` against `schema`. The schema is supplied by the party being validated, so it
+ * cannot be the only check.
+ *
+ * @param extension - The discovery extension to validate
+ * @returns Validation result with spec-level or schema errors
+ */
+function validateForCatalog(extension: DiscoveryExtension): ValidationResult {
+  const specResult = validateDiscoveryExtensionSpec(
+    extension as unknown as Record<string, unknown>,
+  );
+  return specResult.valid ? validateDiscoveryExtension(extension) : specResult;
 }
 
 /**
@@ -589,7 +609,7 @@ export function extractDiscoveryInfo(
           const extension = bazaarExtension as DiscoveryExtension;
 
           if (validate) {
-            const result = validateDiscoveryExtension(extension);
+            const result = validateForCatalog(extension);
             if (!result.valid) {
               console.warn(
                 `V2 discovery extension validation failed: ${result.errors?.join(", ")}`,
@@ -694,7 +714,7 @@ export function extractDiscoveryInfoFromExtension(
   validate: boolean = true,
 ): DiscoveryInfo {
   if (validate) {
-    const result = validateDiscoveryExtension(extension);
+    const result = validateForCatalog(extension);
     if (!result.valid) {
       throw new Error(
         `Invalid discovery extension: ${result.errors?.join(", ") || "Unknown error"}`,
@@ -731,7 +751,7 @@ export function validateAndExtract(extension: DiscoveryExtension): {
   info?: DiscoveryInfo;
   errors?: string[];
 } {
-  const result = validateDiscoveryExtension(extension);
+  const result = validateForCatalog(extension);
 
   if (result.valid) {
     return {

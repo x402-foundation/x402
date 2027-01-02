@@ -408,6 +408,57 @@ class TestValidateDiscoveryExtensionSpec:
         assert not result.valid
         assert any("not a body method" in e for e in result.errors)
 
+    def test_body_method_without_body_type(self):
+        from x402.extensions.bazaar import validate_discovery_extension_spec
+
+        ext = {"info": {"input": {"type": "http", "method": "POST"}}, "schema": {}}
+        result = validate_discovery_extension_spec(ext)
+        assert not result.valid
+        assert any('bodyType is required for body method "POST"' in e for e in result.errors)
+
+    @pytest.mark.parametrize(
+        "input_data",
+        [
+            {"type": "http", "method": 123, "bodyType": "json"},
+            {"type": "http", "method": ["POST"], "bodyType": "json"},
+            {"type": "http", "method": {"name": "POST"}},
+            {"type": "http", "method": "POST", "bodyType": {}},
+            {"type": "http", "method": "POST", "bodyType": ["json"]},
+            {"type": "mcp", "toolName": "t", "inputSchema": {}, "transport": ["sse"]},
+        ],
+    )
+    def test_value_of_wrong_type_is_invalid(self, input_data):
+        """A wire value of the wrong type gives an invalid result, as in TypeScript and Go."""
+        from x402.extensions.bazaar import validate_discovery_extension_spec
+
+        result = validate_discovery_extension_spec({"info": {"input": input_data}, "schema": {}})
+        assert not result.valid
+
+    def test_null_method_is_no_method(self):
+        """A null method is read as not set, like a missing one."""
+        from x402.extensions.bazaar import validate_discovery_extension_spec
+
+        ext = {"info": {"input": {"type": "http", "method": None}}, "schema": {}}
+        assert validate_discovery_extension_spec(ext).valid
+
+    def test_mcp_empty_input_schema_is_an_object(self):
+        """An empty schema object is valid, as in TypeScript and Go."""
+        from x402.extensions.bazaar import validate_discovery_extension_spec
+
+        ext = {
+            "info": {"input": {"type": "mcp", "toolName": "t", "inputSchema": {}}},
+            "schema": {},
+        }
+        assert validate_discovery_extension_spec(ext).valid
+
+    def test_pre_enrichment_body_no_method(self):
+        """Pre-enrichment body extensions omit method and should pass."""
+        from x402.extensions.bazaar import validate_discovery_extension_spec
+
+        ext = {"info": {"input": {"type": "http", "bodyType": "json", "body": {}}}, "schema": {}}
+        result = validate_discovery_extension_spec(ext)
+        assert result.valid
+
     def test_mcp_missing_tool_name(self):
         from x402.extensions.bazaar import validate_discovery_extension_spec
 

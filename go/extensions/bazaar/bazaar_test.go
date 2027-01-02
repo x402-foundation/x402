@@ -372,6 +372,54 @@ func TestValidateDiscoveryExtensionSpec(t *testing.T) {
 		assert.True(t, hasBodyMethodErr)
 	})
 
+	t.Run("should fail when a body method has no bodyType", func(t *testing.T) {
+		ext := bazaar.DiscoveryExtension{
+			Info: bazaar.DiscoveryInfo{
+				Input: bazaar.QueryInput{Type: "http", Method: "POST"},
+			},
+			Schema: bazaar.JSONSchema{},
+		}
+		result := bazaar.ValidateDiscoveryExtensionSpec(ext)
+		require.False(t, result.Valid)
+		assert.Contains(t, result.Errors[0], `bodyType is required for body method "POST"`)
+	})
+
+	t.Run("should fail for a method that is not a string", func(t *testing.T) {
+		for _, method := range []interface{}{123, []interface{}{"POST"}, map[string]interface{}{}} {
+			ext := bazaar.DiscoveryExtension{
+				Info: bazaar.DiscoveryInfo{
+					Input: map[string]interface{}{"type": "http", "method": method, "bodyType": "json"},
+				},
+				Schema: bazaar.JSONSchema{},
+			}
+			result := bazaar.ValidateDiscoveryExtensionSpec(ext)
+			require.False(t, result.Valid, "method %v", method)
+			assert.Contains(t, result.Errors[0], "info.input.method must be one of")
+		}
+	})
+
+	t.Run("should read a null method as no method", func(t *testing.T) {
+		ext := bazaar.DiscoveryExtension{
+			Info: bazaar.DiscoveryInfo{
+				Input: map[string]interface{}{"type": "http", "method": nil},
+			},
+			Schema: bazaar.JSONSchema{},
+		}
+		result := bazaar.ValidateDiscoveryExtensionSpec(ext)
+		assert.True(t, result.Valid)
+	})
+
+	t.Run("should pass for pre-enrichment body extension (no method)", func(t *testing.T) {
+		ext := bazaar.DiscoveryExtension{
+			Info: bazaar.DiscoveryInfo{
+				Input: bazaar.BodyInput{Type: "http", BodyType: "json"},
+			},
+			Schema: bazaar.JSONSchema{},
+		}
+		result := bazaar.ValidateDiscoveryExtensionSpec(ext)
+		assert.True(t, result.Valid)
+	})
+
 	t.Run("should fail for MCP missing toolName", func(t *testing.T) {
 		ext := bazaar.DiscoveryExtension{
 			Info:   bazaar.DiscoveryInfo{},
@@ -407,6 +455,93 @@ func TestValidateDiscoveryExtensionSpec(t *testing.T) {
 		assert.False(t, result.Valid)
 		assert.Contains(t, result.Errors[0], "transport")
 	})
+}
+
+// A schema that admits any input with a type and a method, as a resource may supply.
+// The spec rules must reject the declarations below even though this schema admits them.
+func permissiveInputSchema() bazaar.JSONSchema {
+	return bazaar.JSONSchema{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"input": map[string]interface{}{
+				"type":     "object",
+				"required": []interface{}{"type", "method"},
+			},
+		},
+		"required": []interface{}{"input"},
+	}
+}
+
+func TestExtractRejectsInputMatchingNeitherHTTPStructure(t *testing.T) {
+	cases := []struct {
+		name  string
+		input map[string]interface{}
+		err   string
+	}{
+		{
+			name:  "body method without bodyType",
+			input: map[string]interface{}{"type": "http", "method": "POST"},
+			err:   `bodyType is required for body method "POST"`,
+		},
+		{
+			name:  "query method with bodyType",
+			input: map[string]interface{}{"type": "http", "method": "GET", "bodyType": "json", "body": map[string]interface{}{}},
+			err:   `method "GET" is not a body method`,
+		},
+	}
+
+	for _, tc := range cases {
+		extension := map[string]interface{}{
+			"info":   map[string]interface{}{"input": tc.input},
+			"schema": permissiveInputSchema(),
+		}
+		var typed bazaar.DiscoveryExtension
+		raw, _ := json.Marshal(extension)
+		require.NoError(t, json.Unmarshal(raw, &typed))
+		require.True(t, bazaar.ValidateDiscoveryExtension(typed).Valid, "schema alone admits %s", tc.name)
+
+		t.Run(tc.name+": payment payload", func(t *testing.T) {
+			requirements := x402.PaymentRequirements{Scheme: "exact", Network: "eip155:8453"}
+			payloadBytes, _ := json.Marshal(x402.PaymentPayload{
+				X402Version: 2,
+				Accepted:    requirements,
+				Payload:     map[string]interface{}{},
+				Resource:    &x402.ResourceInfo{URL: "https://api.example.com/data"},
+				Extensions:  map[string]interface{}{bazaar.BAZAAR.Key(): extension},
+			})
+			requirementsBytes, _ := json.Marshal(requirements)
+
+			info, err := bazaar.ExtractDiscoveredResourceFromPaymentPayload(payloadBytes, requirementsBytes, true)
+			require.Error(t, err)
+			assert.Nil(t, info)
+			assert.Contains(t, err.Error(), tc.err)
+		})
+
+		t.Run(tc.name+": payment required", func(t *testing.T) {
+			paymentRequiredBytes, _ := json.Marshal(x402.PaymentRequired{
+				X402Version: 2,
+				Resource:    &x402.ResourceInfo{URL: "https://api.example.com/data"},
+				Accepts:     []x402.PaymentRequirements{{Scheme: "exact", Network: "eip155:8453", Amount: "1000"}},
+				Extensions:  map[string]interface{}{bazaar.BAZAAR.Key(): extension},
+			})
+
+			info, err := bazaar.ExtractDiscoveredResourceFromPaymentRequired(paymentRequiredBytes, true)
+			require.Error(t, err)
+			assert.Nil(t, info)
+			assert.Contains(t, err.Error(), tc.err)
+		})
+
+		t.Run(tc.name+": extension helpers", func(t *testing.T) {
+			_, err := bazaar.ExtractDiscoveryInfoFromExtension(typed, true)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.err)
+
+			result := bazaar.ValidateAndExtract(typed)
+			assert.False(t, result.Valid)
+			assert.Nil(t, result.Info)
+			assert.Contains(t, strings.Join(result.Errors, ", "), tc.err)
+		})
+	}
 }
 
 func TestExtractDiscoveryInfoFromExtension(t *testing.T) {

@@ -491,6 +491,7 @@ def validate_discovery_extension_spec(extension: dict[str, Any] | object) -> Val
     - ``info.input.type`` must be ``"http"`` or ``"mcp"``
     - HTTP: if ``method`` is present it must be GET/POST/PUT/PATCH/DELETE/HEAD
     - HTTP body methods: ``bodyType`` must be ``"json"`` | ``"form-data"`` | ``"text"``
+    - HTTP: ``bodyType`` must not be set with a query method, and must be set with a body method
     - MCP: ``toolName`` (string) and ``inputSchema`` (object) are required
     - MCP: if ``transport`` is present it must be ``"streamable-http"`` | ``"sse"``
 
@@ -541,7 +542,10 @@ def validate_discovery_extension_spec(extension: dict[str, Any] | object) -> Val
             if isinstance(input_data, dict)
             else getattr(input_data, "method", None)
         )
-        if method is not None and method not in _VALID_METHODS:
+        # A value of the wrong type is invalid, not an error: JSON lists and objects are
+        # unhashable, so they are kept out of the membership tests below.
+        method_is_str = isinstance(method, str)
+        if method is not None and (not method_is_str or method not in _VALID_METHODS):
             errors.append(
                 f'info.input.method must be one of {", ".join(sorted(_VALID_METHODS))}, got "{method}"'
             )
@@ -551,15 +555,20 @@ def validate_discovery_extension_spec(extension: dict[str, Any] | object) -> Val
             if isinstance(input_data, dict)
             else getattr(input_data, "body_type", None)
         )
+        is_body_method = method_is_str and method in _VALID_BODY_METHODS
         if body_type is not None:
-            if body_type not in _VALID_BODY_TYPES:
+            if not isinstance(body_type, str) or body_type not in _VALID_BODY_TYPES:
                 errors.append(
                     f'info.input.bodyType must be one of {", ".join(sorted(_VALID_BODY_TYPES))}, got "{body_type}"'
                 )
-            if method is not None and method not in _VALID_BODY_METHODS:
+            if method is not None and not is_body_method:
                 errors.append(
                     f'info.input.bodyType is set but method "{method}" is not a body method (POST, PUT, PATCH)'
                 )
+        elif is_body_method:
+            errors.append(
+                f'info.input.bodyType is required for body method "{method}" (json, form-data, text)'
+            )
 
     if input_type == "mcp":
         tool_name = (
@@ -577,7 +586,7 @@ def validate_discovery_extension_spec(extension: dict[str, Any] | object) -> Val
             if isinstance(input_data, dict)
             else getattr(input_data, "input_schema", None)
         )
-        if not input_schema or not isinstance(input_schema, dict):
+        if not isinstance(input_schema, dict):
             errors.append(
                 "info.input.inputSchema is required and must be an object for MCP extensions"
             )
@@ -587,7 +596,9 @@ def validate_discovery_extension_spec(extension: dict[str, Any] | object) -> Val
             if isinstance(input_data, dict)
             else getattr(input_data, "transport", None)
         )
-        if transport is not None and transport not in _VALID_MCP_TRANSPORTS:
+        if transport is not None and (
+            not isinstance(transport, str) or transport not in _VALID_MCP_TRANSPORTS
+        ):
             errors.append(
                 f'info.input.transport must be one of {", ".join(sorted(_VALID_MCP_TRANSPORTS))}, got "{transport}"'
             )
@@ -595,6 +606,26 @@ def validate_discovery_extension_spec(extension: dict[str, Any] | object) -> Val
     return (
         ValidationResult(valid=True) if not errors else ValidationResult(valid=False, errors=errors)
     )
+
+
+def _validate_for_catalog(
+    raw: dict[str, Any] | DiscoveryExtension, extension: DiscoveryExtension
+) -> ValidationResult:
+    """Validate an extension before it is catalogued.
+
+    The protocol invariants are checked first, then ``info`` against ``schema``. The
+    schema is supplied by the party being validated, so it cannot be the only check.
+    The invariants are checked on the extension as received, so a field the typed
+    models accept under another name (such as ``body_type``) is not read as the
+    wire field (``bodyType``). A ``DiscoveryExtension`` passed in already parsed is
+    taken as canonical: its fields are read by their model names, so a snake_case
+    key the parser accepted is no longer visible. Pass the received dict to have
+    the wire names checked.
+    """
+    spec_result = validate_discovery_extension_spec(raw)
+    if not spec_result.valid:
+        return spec_result
+    return validate_discovery_extension(extension)
 
 
 def _get_method_from_info(info: DiscoveryInfo | dict[str, Any]) -> str:
@@ -680,7 +711,7 @@ def extract_discovery_info(
                     extension = parse_discovery_extension(bazaar_ext)
 
                     if validate:
-                        result = validate_discovery_extension(extension)
+                        result = _validate_for_catalog(bazaar_ext, extension)
                         if not result.valid:
                             logger.warning(
                                 "V2 discovery extension validation failed: %s",
@@ -792,7 +823,7 @@ def extract_discovery_info_from_extension(
         ext = extension
 
     if validate:
-        result = validate_discovery_extension(ext)
+        result = _validate_for_catalog(extension, ext)
         if not result.valid:
             error_msg = ", ".join(result.errors) if result.errors else "Unknown error"
             raise ValueError(f"Invalid discovery extension: {error_msg}")
@@ -831,7 +862,7 @@ def validate_and_extract(
     else:
         ext = extension
 
-    result = validate_discovery_extension(ext)
+    result = _validate_for_catalog(extension, ext)
 
     if result.valid:
         return ValidationExtractResult(valid=True, info=ext.info)
