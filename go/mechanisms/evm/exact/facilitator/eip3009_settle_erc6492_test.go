@@ -40,10 +40,8 @@ type settleMockSigner struct {
 func (m *settleMockSigner) GetAddresses() []string { return []string{"0xFac11"} }
 
 func (m *settleMockSigner) ReadContract(ctx context.Context, address string, abi []byte, functionName string, args ...interface{}) (interface{}, error) {
-	// isValidSignature (EIP-1271) expects a bytes4 return; report a non-matching value so
-	// deployed-smart-wallet signature checks resolve to "invalid" rather than erroring.
 	if functionName == "isValidSignature" {
-		return []byte{0x00, 0x00, 0x00, 0x00}, nil
+		return []byte{0x16, 0x26, 0xba, 0x7e}, nil
 	}
 	return nil, nil
 }

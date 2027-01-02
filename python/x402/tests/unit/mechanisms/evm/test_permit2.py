@@ -520,6 +520,9 @@ class TestVerifyPermit2:
             ConnectionError("HTTP request failed. Status: 503"),
             requests.exceptions.HTTPError("429 Client Error: Too Many Requests"),
             requests.exceptions.HTTPError("502 Server Error: upstream said execution reverted"),
+            requests.exceptions.HTTPError("429 Client Error: Too Many Requests: no data"),
+            requests.exceptions.HTTPError("503 Server Error: insufficient data"),
+            ConnectionError("HTTP 502: no data from proxy"),
             Web3RPCError("{'code': -32005, 'message': 'rate limit exceeded'}"),
         ],
     )

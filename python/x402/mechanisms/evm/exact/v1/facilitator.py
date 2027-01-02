@@ -243,7 +243,12 @@ class ExactEvmSchemeV1:
                 extra["name"],
                 extra["version"],
                 payer_code,
+                distinguish_reads=True,
             )
+            if not classification.valid and classification.sig_data.code_deployed:
+                return VerifyResponse(
+                    is_valid=False, invalid_reason=ERR_INVALID_SIGNATURE, payer=payer
+                )
             if not classification.valid and classification.is_undeployed:
                 if not has_deployment_info(classification.sig_data):
                     return VerifyResponse(

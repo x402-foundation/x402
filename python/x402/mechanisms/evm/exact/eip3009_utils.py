@@ -34,7 +34,7 @@ from ..multicall import MulticallCall, encode_contract_call, multicall
 from ..signer import FacilitatorEvmSigner
 from ..types import ERC6492SignatureData, ExactEIP3009Authorization
 from ..utils import bytes_to_hex, hex_to_bytes, normalize_address
-from ..verify import verify_universal_signature_with_code
+from ..verify import check_universal_signature_with_code, verify_universal_signature_with_code
 
 # keccak256("Transfer(address,address,uint256)")
 ERC20_TRANSFER_EVENT_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
@@ -60,6 +60,7 @@ class EIP3009SignatureClassification:
     is_smart_wallet: bool
     is_undeployed: bool
     sig_data: ERC6492SignatureData
+    signature_rejected: bool = False
 
 
 def is_canonical_ecdsa_signature(signature: bytes) -> bool:
@@ -107,6 +108,8 @@ def classify_eip3009_signature(
     token_name: str,
     token_version: str,
     payer_code: bytes,
+    *,
+    distinguish_reads: bool = False,
 ) -> EIP3009SignatureClassification:
     """Classify the signature before deciding whether simulation may rescue it."""
     digest = hash_eip3009_authorization(
@@ -116,14 +119,25 @@ def classify_eip3009_signature(
         token_name,
         token_version,
     )
-    valid, sig_data = verify_universal_signature_with_code(
-        signer,
-        authorization.from_address,
-        digest,
-        signature,
-        payer_code,
-        allow_undeployed=True,
-    )
+    signature_rejected = False
+    if distinguish_reads:
+        valid, sig_data, signature_rejected = check_universal_signature_with_code(
+            signer,
+            authorization.from_address,
+            digest,
+            signature,
+            payer_code,
+            allow_undeployed=True,
+        )
+    else:
+        valid, sig_data = verify_universal_signature_with_code(
+            signer,
+            authorization.from_address,
+            digest,
+            signature,
+            payer_code,
+            allow_undeployed=True,
+        )
 
     is_smart_wallet = has_deployment_info(sig_data) or len(sig_data.inner_signature) != 65
     if valid:
@@ -132,6 +146,7 @@ def classify_eip3009_signature(
             is_smart_wallet=is_smart_wallet,
             is_undeployed=False,
             sig_data=sig_data,
+            signature_rejected=False,
         )
 
     if sig_data.code_deployed:
@@ -140,6 +155,7 @@ def classify_eip3009_signature(
             is_smart_wallet=True,
             is_undeployed=False,
             sig_data=sig_data,
+            signature_rejected=signature_rejected,
         )
 
     if has_deployment_info(sig_data):
@@ -148,6 +164,7 @@ def classify_eip3009_signature(
             is_smart_wallet=True,
             is_undeployed=True,
             sig_data=sig_data,
+            signature_rejected=signature_rejected,
         )
 
     return EIP3009SignatureClassification(
@@ -155,6 +172,7 @@ def classify_eip3009_signature(
         is_smart_wallet=is_smart_wallet,
         is_undeployed=is_smart_wallet,
         sig_data=sig_data,
+        signature_rejected=signature_rejected,
     )
 
 

@@ -22,7 +22,7 @@ from .....schemas import PaymentPayload, PaymentRequirements, VerifyResponse
 from ...constants import PERMIT2_ADDRESS, PERMIT2_DEADLINE_BUFFER
 from ...erc6492 import parse_erc6492_signature
 from ...signer import FacilitatorEvmSigner
-from ...verify import verify_typed_data_strict
+from ...verify import check_typed_data_strict, rpc_read_failure_message
 from ..constants import (
     BATCH_PERMIT2_WITNESS_TYPES,
     PERMIT2_DEPOSIT_COLLECTOR_ADDRESS,
@@ -39,6 +39,7 @@ from ..errors import (
     ERR_PERMIT2_DEADLINE_EXPIRED,
     ERR_PERMIT2_INVALID_SIGNATURE,
     ERR_PERMIT2_INVALID_SPENDER,
+    ERR_RPC_READ_FAILED,
     ERR_TOKEN_MISMATCH,
 )
 from ..types import DepositPayload
@@ -271,8 +272,14 @@ def _verify_permit2_typed_data(
             "deadline": int(auth.deadline),
             "witness": {"channelId": _to_bytes32(auth.witness.channel_id)},
         }
+    except Exception:
+        return VerifyResponse(
+            is_valid=False, invalid_reason=ERR_PERMIT2_INVALID_SIGNATURE, payer=payer
+        )
+
+    try:
         # Uses the strict primitive that mirrors on-chain SignatureChecker (code-routed, no ECDSA fallback).
-        ok = verify_typed_data_strict(
+        status = check_typed_data_strict(
             signer,
             address=to_checksum_address(auth.from_address),
             domain=domain,
@@ -281,11 +288,14 @@ def _verify_permit2_typed_data(
             message=message,
             signature=sig_bytes,
         )
-        if not ok:
-            return VerifyResponse(
-                is_valid=False, invalid_reason=ERR_PERMIT2_INVALID_SIGNATURE, payer=payer
-            )
-    except Exception:
+    except Exception as error:
+        return VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_RPC_READ_FAILED,
+            invalid_message=rpc_read_failure_message(error),
+            payer=payer,
+        )
+    if status != "valid":
         return VerifyResponse(
             is_valid=False, invalid_reason=ERR_PERMIT2_INVALID_SIGNATURE, payer=payer
         )

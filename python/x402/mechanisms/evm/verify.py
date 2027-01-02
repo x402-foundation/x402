@@ -4,44 +4,27 @@ try:
     from eth_account.messages import encode_typed_data as _encode_typed_data
     from eth_keys import keys
     from eth_utils import keccak
-    from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3Exception
+    from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 except ImportError as e:
     raise ImportError(
         "EVM mechanism requires ethereum packages. Install with: pip install x402[evm]"
     ) from e
+import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from .constants import EIP1271_MAGIC_VALUE, IS_VALID_SIGNATURE_ABI
 from .erc6492 import has_deployment_info, parse_erc6492_signature
 from .signer import FacilitatorEvmSigner
 from .types import ERC6492SignatureData, TypedDataDomain, TypedDataField
-from .utils import is_contract_revert
+from .utils import is_contract_revert, truncate_error_message
+
+_URL_IN_TEXT = re.compile(r"https?://\S+", re.IGNORECASE)
+EIP1271CheckStatus = Literal["valid", "invalid", "rejected"]
 
 
 class SignatureCheckUnavailableError(Exception):
     """An RPC call a signature check needed failed, so nothing was decided about the signature."""
-
-
-def _is_contract_rejection(error: Exception) -> bool:
-    """Report whether a failed ``isValidSignature`` call is the wallet answering, not a failed read.
-
-    web3 raises ``ContractLogicError`` for a revert, including its ``ContractCustomError`` and
-    ``ContractPanicError`` subclasses, whose text carries no "revert", and
-    ``BadFunctionCallOutput`` for an empty return. Any other web3 error and any transport error
-    is a failed read. For a signer that raises plain exceptions, the revert text decides.
-
-    Args:
-        error: The exception raised by the ``isValidSignature`` call.
-
-    Returns:
-        True if the wallet rejected the signature, False if the call did not get an answer.
-    """
-    if isinstance(error, ContractLogicError | BadFunctionCallOutput):
-        return True
-    if isinstance(error, Web3Exception | OSError):
-        return False
-    return is_contract_revert(error)
 
 
 def verify_eoa_signature(
@@ -117,6 +100,90 @@ def verify_eip1271_signature(
         True if contract returns magic value 0x1626ba7e.
     """
     try:
+        return check_eip1271_signature(signer, wallet, hash, signature) == "valid"
+    except Exception as e:
+        if raise_unavailable:
+            raise SignatureCheckUnavailableError(str(e)) from e
+        return False
+
+
+def rpc_read_failure_message(
+    error: BaseException, fallback: str = "payer signature lookup failed"
+) -> str:
+    """Strip URLs from a failed read and truncate the text."""
+    stripped = " ".join(_URL_IN_TEXT.sub("[redacted-url]", str(error)).split())
+    return truncate_error_message(stripped) if stripped else fallback
+
+
+def _http_status_failure(error: BaseException) -> bool:
+    """True when the error is an HTTP response outside 2xx."""
+    current: BaseException | None = error
+    for _ in range(8):
+        if current is None:
+            return False
+        response = getattr(current, "response", None)
+        status = getattr(response, "status_code", None)
+        if not isinstance(status, int):
+            status = getattr(current, "status_code", None)
+        if isinstance(status, int) and (status < 200 or status >= 300):
+            return True
+        # requests.HTTPError is a non-2xx even when the response object is absent.
+        if type(current).__name__ == "HTTPError":
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def is_eip1271_rejection(error: BaseException) -> bool:
+    """Whether isValidSignature answered and did not accept."""
+    if _http_status_failure(error):
+        return False
+
+    current: BaseException | None = error
+    for _ in range(8):
+        if current is None:
+            return False
+        if isinstance(current, ContractLogicError | BadFunctionCallOutput):
+            return True
+        if getattr(current, "code", None) == 3:
+            return True
+        rpc_response = getattr(current, "rpc_response", None) or {}
+        if isinstance(rpc_response, dict):
+            rpc_error = rpc_response.get("error", {})
+            if isinstance(rpc_error, dict) and rpc_error.get("code") == 3:
+                return True
+        if isinstance(current, Exception) and is_contract_revert(current):
+            return True
+        if "could not decode contract function call" in str(current).lower():
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _eip1271_return_bytes(result: object) -> bytes | None:
+    if isinstance(result, bytes):
+        return result
+    if isinstance(result, str):
+        try:
+            return bytes.fromhex(result.removeprefix("0x"))
+        except ValueError:
+            return None
+    return None
+
+
+def check_eip1271_signature(
+    signer: FacilitatorEvmSigner,
+    wallet: str,
+    hash: bytes,
+    signature: bytes,
+) -> EIP1271CheckStatus:
+    """Check EIP-1271 and keep a failed read apart from a rejection.
+
+    Returns ``valid`` or ``invalid`` when the call completed, ``rejected`` when
+    the wallet reverted or returned empty or undecodable bytes. Raises the
+    original error when the read never reached the wallet.
+    """
+    try:
         result = signer.read_contract(
             wallet,
             IS_VALID_SIGNATURE_ABI,
@@ -124,19 +191,17 @@ def verify_eip1271_signature(
             hash,
             signature,
         )
+    except Exception as error:
+        if is_eip1271_rejection(error):
+            return "rejected"
+        raise
 
-        # Result should be bytes4 magic value
-        if isinstance(result, bytes):
-            return result[:4] == EIP1271_MAGIC_VALUE
-        elif isinstance(result, str):
-            result_bytes = bytes.fromhex(result.removeprefix("0x"))
-            return result_bytes[:4] == EIP1271_MAGIC_VALUE
-
-        return False
-    except Exception as e:
-        if raise_unavailable and not _is_contract_rejection(e):
-            raise SignatureCheckUnavailableError(str(e)) from e
-        return False
+    result_bytes = _eip1271_return_bytes(result)
+    if result_bytes is None or len(result_bytes) < 4:
+        return "rejected"
+    if result_bytes[:4] == EIP1271_MAGIC_VALUE:
+        return "valid"
+    return "invalid"
 
 
 def verify_universal_signature(
@@ -209,6 +274,33 @@ def verify_universal_signature_with_code(
     # No ECDSA fallback: if isValidSignature rejects, the on-chain token also rejects.
     valid = verify_eip1271_signature(signer, signer_address, hash, sig_data.inner_signature)
     return (valid, sig_data)
+
+
+def check_universal_signature_with_code(
+    signer: FacilitatorEvmSigner,
+    signer_address: str,
+    hash: bytes,
+    signature: bytes,
+    code: bytes,
+    allow_undeployed: bool = True,
+) -> tuple[bool, ERC6492SignatureData, bool]:
+    """Like verify_universal_signature_with_code, but 1271 read failures raise.
+
+    The third value is True when isValidSignature reverted or returned empty or
+    undecodable bytes.
+    """
+    sig_data = parse_erc6492_signature(signature)
+    is_deployed = len(code) > 0
+    sig_data.code_deployed = is_deployed
+
+    if not is_deployed:
+        valid, sig_data = verify_universal_signature_with_code(
+            signer, signer_address, hash, signature, code, allow_undeployed
+        )
+        return (valid, sig_data, False)
+
+    status = check_eip1271_signature(signer, signer_address, hash, sig_data.inner_signature)
+    return (status == "valid", sig_data, status == "rejected")
 
 
 def _hash_typed_data(
@@ -334,3 +426,31 @@ def verify_typed_data_strict(
     return verify_eip1271_signature(
         signer, address, digest, signature, raise_unavailable=raise_unavailable
     )
+
+
+def check_typed_data_strict(
+    signer: FacilitatorEvmSigner,
+    address: str,
+    domain: TypedDataDomain | dict,
+    types: dict[str, list[TypedDataField | dict]],
+    primary_type: str,
+    message: dict[str, Any],
+    signature: bytes,
+    *,
+    eoa_signature_check: Callable[[bytes], bool] | None = None,
+) -> EIP1271CheckStatus:
+    """Like verify_typed_data_strict, but 1271 and get_code read failures raise."""
+    try:
+        digest = _hash_typed_data(domain, types, primary_type, message)
+    except Exception:
+        return "invalid"
+
+    code = signer.get_code(address)
+    if not code:
+        if eoa_signature_check is not None and not eoa_signature_check(signature):
+            return "invalid"
+        try:
+            return "valid" if verify_eoa_signature(digest, signature, address) else "invalid"
+        except ValueError:
+            return "invalid"
+    return check_eip1271_signature(signer, address, digest, signature)

@@ -70,3 +70,55 @@ func TestVerifyPermit2_EOAPayer_OneCodeLookup(t *testing.T) {
 		t.Fatalf("expected one payer eth_getCode, got %d", got)
 	}
 }
+
+type permit2SignatureReadSigner struct {
+	*roundTripSigner
+	readErr error
+}
+
+func (s *permit2SignatureReadSigner) ReadContract(
+	ctx context.Context,
+	address string,
+	abi []byte,
+	functionName string,
+	args ...interface{},
+) (interface{}, error) {
+	if functionName == "isValidSignature" {
+		return nil, s.readErr
+	}
+	return s.roundTripSigner.ReadContract(ctx, address, abi, functionName, args...)
+}
+
+func TestVerifyPermit2_DeployedPayerReadFailureDoesNotAcceptWhenSimulationOff(t *testing.T) {
+	evm.ResetAssetContractCache()
+
+	payload, requirements, permit2Payload := plainPermit2Payload()
+	signer := &permit2SignatureReadSigner{
+		roundTripSigner: newRoundTripSigner(map[string][]byte{
+			strings.ToLower(testToken): {0x60, 0x60},
+			strings.ToLower(testPayer): {0x60, 0x60},
+		}),
+		readErr: errors.New("Post \"https://rpc.example/secret\": context deadline exceeded"),
+	}
+	simulate := false
+
+	resp, err := VerifyPermit2(
+		context.Background(),
+		signer,
+		payload,
+		requirements,
+		permit2Payload,
+		nil,
+		&VerifyPermit2Options{Simulate: &simulate},
+	)
+	if err == nil {
+		t.Fatalf("expected a read failure, got valid=%v", resp != nil && resp.IsValid)
+	}
+	var ve *x402.VerifyError
+	if !errors.As(err, &ve) {
+		t.Fatalf("expected a VerifyError, got %v", err)
+	}
+	if ve.InvalidReason != ErrPermit2FailedToVerifySignature {
+		t.Fatalf("expected %q, got %q", ErrPermit2FailedToVerifySignature, ve.InvalidReason)
+	}
+}

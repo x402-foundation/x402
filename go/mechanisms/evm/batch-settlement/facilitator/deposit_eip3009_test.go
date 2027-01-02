@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/mechanisms/evm"
 	batchsettlement "github.com/x402-foundation/x402/go/v2/mechanisms/evm/batch-settlement"
@@ -213,5 +215,79 @@ func TestVerifyErc3009_VerifyTypedDataFalse(t *testing.T) {
 	}
 	if reason != ErrErc3009SignatureInvalid {
 		t.Fatalf("reason = %q, want %q", reason, ErrErc3009SignatureInvalid)
+	}
+}
+
+func contractPayerDepositSigner(read func() (interface{}, error)) *fakeFacilitatorSigner {
+	return &fakeFacilitatorSigner{
+		getCode: func(_ string) ([]byte, error) { return []byte{0x60}, nil },
+		readContract: func(fn string, _ ...interface{}) (interface{}, error) {
+			if fn == "isValidSignature" {
+				return read()
+			}
+			return nil, nil
+		},
+	}
+}
+
+func erc3009DepositReason(t *testing.T, signer *fakeFacilitatorSigner, auth *batchsettlement.BatchSettlementErc3009Authorization) (string, string) {
+	t.Helper()
+	_, reason, err := verifyErc3009DepositAuthorization(
+		context.Background(), signer,
+		goodErc3009Config(), testErc3009ChannelId,
+		big.NewInt(1000), auth, big.NewInt(8453), goodErc3009Extra(), []string{testErc6492Factory},
+	)
+	if err != nil {
+		ve := &x402.VerifyError{}
+		if errors.As(err, &ve) {
+			return ve.InvalidReason, ve.InvalidMessage
+		}
+		t.Fatalf("err: %v", err)
+	}
+	return reason, ""
+}
+
+func TestVerifyErc3009_IsValidSignatureRevertIsInvalidSignature(t *testing.T) {
+	reason, _ := erc3009DepositReason(t, contractPayerDepositSigner(func() (interface{}, error) {
+		return nil, errors.New("execution reverted")
+	}), goodErc3009Auth())
+	if reason != ErrErc3009SignatureInvalid {
+		t.Fatalf("reason = %q, want %q", reason, ErrErc3009SignatureInvalid)
+	}
+}
+
+func TestVerifyErc3009_IsValidSignatureEmptyReturnIsInvalidSignature(t *testing.T) {
+	reason, _ := erc3009DepositReason(t, contractPayerDepositSigner(func() (interface{}, error) {
+		return []byte{}, nil
+	}), goodErc3009Auth())
+	if reason != ErrErc3009SignatureInvalid {
+		t.Fatalf("reason = %q, want %q", reason, ErrErc3009SignatureInvalid)
+	}
+}
+
+func TestVerifyErc3009_IsValidSignatureTimeoutIsRpcReadFailed(t *testing.T) {
+	reason, message := erc3009DepositReason(t, contractPayerDepositSigner(func() (interface{}, error) {
+		return nil, errors.New("Post \"https://rpc.example/secret\": context deadline exceeded")
+	}), goodErc3009Auth())
+	if reason != ErrRpcReadFailed {
+		t.Fatalf("reason = %q, want %q", reason, ErrRpcReadFailed)
+	}
+	if strings.Contains(message, "https://") {
+		t.Fatalf("retryable message still contains a URL: %q", message)
+	}
+}
+
+func TestVerifyErc3009_WrappedSignatureGetCodeTimeoutIsRpcReadFailed(t *testing.T) {
+	signer := &fakeFacilitatorSigner{
+		getCode: func(_ string) ([]byte, error) {
+			return nil, errors.New("Post \"https://rpc.example/secret\": context deadline exceeded")
+		},
+	}
+	reason, message := erc3009DepositReason(t, signer, counterfactualAuth(t, common.HexToAddress(testErc6492Factory)))
+	if reason != ErrRpcReadFailed {
+		t.Fatalf("reason = %q, want %q", reason, ErrRpcReadFailed)
+	}
+	if strings.Contains(message, "https://") {
+		t.Fatalf("retryable message still contains a URL: %q", message)
 	}
 }
