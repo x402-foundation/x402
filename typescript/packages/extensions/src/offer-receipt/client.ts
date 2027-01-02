@@ -46,6 +46,7 @@ interface OfferReceiptExtensionInfo {
  * This performs basic payload field verification:
  * - resourceUrl matches the offer
  * - network matches the offer
+ * - a disclosed v2 amount matches the price (or stays within an upto maximum)
  * - payer matches one of the client's wallet addresses
  * - issuedAt is recent (within maxAgeSeconds)
  *
@@ -66,10 +67,20 @@ export function verifyReceiptMatchesOffer(
 ): boolean {
   const payload = extractReceiptPayload(receipt);
 
+  if (payload.version === 2 && payload.amount) {
+    if (offer.scheme === "upto") {
+      if (!/^\d+$/.test(payload.amount) || !/^\d+$/.test(offer.amount)) return false;
+      if (BigInt(payload.amount) > BigInt(offer.amount)) return false;
+    } else if (payload.amount !== offer.amount) return false;
+  }
   const resourceUrlMatch = payload.resourceUrl === offer.resourceUrl;
   const networkMatch = payload.network === offer.network;
-  const payerMatch = payerAddresses.some(
-    addr => payload.payer.toLowerCase() === addr.toLowerCase(),
+  // EVM checksummed addresses encode the same bytes across letter case.
+  // Case-sensitive addresses (such as Solana Base58) must not be folded.
+  const payerMatch = payerAddresses.some(addr =>
+    payload.network.startsWith("eip155:")
+      ? payload.payer.toLowerCase() === addr.toLowerCase()
+      : payload.payer === addr,
   );
   const issuedRecently = Math.floor(Date.now() / 1000) - payload.issuedAt < maxAgeSeconds;
 
@@ -168,7 +179,7 @@ export function findAcceptsObjectFromSignedOffer(
  * Extract signed receipt from a successful payment response.
  *
  * Call this after a successful payment to get the server's signed receipt.
- * The receipt proves the service was delivered after payment.
+ * The receipt records the server's signed statement after payment.
  *
  * @param response - The Response object from the successful request
  * @returns The signed receipt, or undefined if not present

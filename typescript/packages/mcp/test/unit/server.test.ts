@@ -908,6 +908,7 @@ describe("createPaymentWrapper", () => {
         {},
         expect.objectContaining({
           toolName: "context_tool",
+          resourceUrl: "mcp://tool/context_tool",
           result: expect.objectContaining({
             content: [{ type: "text", text: "success" }],
           }),

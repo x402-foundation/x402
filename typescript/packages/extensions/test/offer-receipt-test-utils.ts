@@ -33,7 +33,7 @@ export function createES256Signer(privateKey: CryptoKey, kid: string): JWSSigner
       const signature = await crypto.subtle.sign(
         { name: "ECDSA", hash: "SHA-256" },
         privateKey,
-        signingInput,
+        new Uint8Array(signingInput),
       );
       return jose.base64url.encode(new Uint8Array(signature));
     },
@@ -56,7 +56,7 @@ export async function generateES256KeyPair(): Promise<{
     "verify",
   ]);
 
-  const publicKeyJWK = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
+  const publicKeyJWK = await jose.exportJWK(keyPair.publicKey);
 
   return {
     privateKey: keyPair.privateKey,
@@ -75,7 +75,7 @@ export async function generateES256KeyPair(): Promise<{
  * @returns The SHA-256 hash as Uint8Array
  */
 async function sha256(data: Uint8Array): Promise<Uint8Array> {
-  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", new Uint8Array(data));
   return new Uint8Array(hashBuffer);
 }
 
