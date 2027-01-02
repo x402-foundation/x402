@@ -159,7 +159,7 @@ func customPaymentMiddleware(server *x402http.HTTPServer, timeout time.Duration)
 		case x402http.ResultPaymentVerified:
 			// Payment verified, continue with settlement handling
 			fmt.Printf("✅ Payment verified, proceeding to handler\n")
-			handlePaymentVerified(c, server, ctx, reqCtx, result)
+			handlePaymentVerified(c, server, c.Request.Context(), timeout, reqCtx, result)
 		}
 	}
 }
@@ -188,7 +188,7 @@ func handlePaymentError(c *gin.Context, response *x402http.HTTPResponseInstructi
 }
 
 // handlePaymentVerified handles verified payments with settlement
-func handlePaymentVerified(c *gin.Context, server *x402http.HTTPServer, ctx context.Context, reqCtx x402http.HTTPRequestContext, result x402http.HTTPProcessResult) {
+func handlePaymentVerified(c *gin.Context, server *x402http.HTTPServer, ctx context.Context, timeout time.Duration, reqCtx x402http.HTTPRequestContext, result x402http.HTTPProcessResult) {
 	// Capture the response so we can inspect it before settlement
 	capture := &ResponseCapture{
 		ResponseWriter: c.Writer,
@@ -218,9 +218,13 @@ func handlePaymentVerified(c *gin.Context, server *x402http.HTTPServer, ctx cont
 
 	fmt.Printf("💰 Settling payment...\n")
 
+	// The handler may outlast the timeout, so settlement gets its own
+	settleCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	// Process settlement through x402
 	settleResult := server.ProcessSettlement(
-		ctx,
+		settleCtx,
 		*result.PaymentPayload,
 		*result.PaymentRequirements,
 		nil,

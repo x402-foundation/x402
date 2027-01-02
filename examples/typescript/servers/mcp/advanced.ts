@@ -101,15 +101,15 @@ export async function main(): Promise<void> {
     onBeforeExecution: async (context: {
       toolName: string;
       arguments: Record<string, unknown>;
-      paymentPayload: { payload: { authorization: { from: string } } };
+      payer?: string;
       paymentRequirements: { amount: string };
     }) => {
       console.log(`\n🔧 [Hook] Before execution: ${context.toolName}`);
-      console.log(`   Payment from: ${context.paymentPayload.payload.authorization.from}`);
+      console.log(`   Payment from: ${context.payer}`);
       console.log(`   Amount: ${context.paymentRequirements.amount}`);
 
       // Example: Rate limiting (return false to abort)
-      // if (await isRateLimited(context.paymentPayload.payer)) {
+      // if (!context.payer || (await isRateLimited(context.payer))) {
       //   console.log(`   ⛔ Rate limit exceeded`);
       //   return false;
       // }
@@ -129,14 +129,14 @@ export async function main(): Promise<void> {
     // Hook 3: After settlement - receipts and notifications
     onAfterSettlement: async (context: {
       toolName: string;
-      settlement: { transaction: string; success: boolean };
+      settlement: { transaction: string; success: boolean; payer?: string };
     }) => {
       console.log(`💸 [Hook] Settlement complete: ${context.toolName}`);
       console.log(`   Transaction: ${context.settlement.transaction}`);
       console.log(`   Success: ${context.settlement.success}\n`);
 
       // Example: Send receipt to user
-      // await sendReceipt(context.paymentPayload.payer, context.settlement);
+      // await sendReceipt(context.settlement.payer, context.settlement);
     },
   };
 

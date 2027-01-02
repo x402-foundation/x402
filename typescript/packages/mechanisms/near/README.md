@@ -78,3 +78,7 @@ spec §10), submits the delegate action through a relayer, and only reports
 reference implementations. They accept an optional `rpcUrls` map to override the
 default endpoints. You may substitute any implementation of the `ClientNearSigner`
 / `FacilitatorNearSigner` interfaces (e.g. backed by a KMS or a custom relayer).
+
+`createFacilitatorNearSigner` submits one settlement at a time per relayer. The others
+wait up to `queueTimeoutMs` (default 30 seconds), with at most `maxQueuedSettlements`
+(default 20) waiting. A settlement rejected by either limit was never sent.

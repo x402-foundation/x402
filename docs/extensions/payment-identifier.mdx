@@ -251,19 +251,52 @@ declarePaymentIdentifierExtension(true)
 Store responses after successful payment settlement:
 
 ```typescript
+import { createHash } from "node:crypto";
+import type { PaymentPayload } from "@x402/core/types";
 import { extractPaymentIdentifier } from "@x402/extensions/payment-identifier";
 
-// In-memory cache (use Redis in production)
-const idempotencyCache = new Map<string, { timestamp: number; response: unknown }>();
+// In-memory cache (use Redis in production). The key is the payment ID; the
+// stored fingerprint binds that ID to the request it was first served for.
+const idempotencyCache = new Map<
+  string,
+  { timestamp: number; fingerprint: string; response: unknown }
+>();
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+function requestFingerprint(
+  paymentPayload: PaymentPayload,
+  method: string,
+  url: string,
+): string {
+  const accepted = paymentPayload.accepted;
+  const material = JSON.stringify([
+    accepted.scheme,
+    accepted.network,
+    accepted.asset.toLowerCase(),
+    accepted.amount,
+    accepted.payTo.toLowerCase(),
+    method.toUpperCase(),
+    url,
+  ]);
+  return createHash("sha256").update(material).digest("hex");
+}
 
 const resourceServer = new x402ResourceServer(facilitatorClient)
   .register("eip155:84532", new ExactEvmScheme())
-  .onAfterSettle(async ({ paymentPayload }) => {
-    const paymentId = extractPaymentIdentifier(paymentPayload);
+  .onAfterSettle(async ({ paymentPayload, transportContext }) => {
+    const payload = paymentPayload as PaymentPayload;
+    const paymentId = extractPaymentIdentifier(payload);
+    const request = (
+      transportContext as { request?: { method?: string; adapter?: { getUrl(): string } } } | undefined
+    )?.request;
     if (paymentId) {
       idempotencyCache.set(paymentId, {
         timestamp: Date.now(),
+        fingerprint: requestFingerprint(
+          payload,
+          request?.method ?? "",
+          request?.adapter?.getUrl() ?? "",
+        ),
         response: { /* your response data */ },
       });
     }
@@ -272,29 +305,41 @@ const resourceServer = new x402ResourceServer(facilitatorClient)
 
 ### Step 3: Check Cache Before Payment
 
-Use the `onProtectedRequest` hook to return cached responses and skip payment processing:
+Check the cache in an Express middleware registered before the payment middleware, so a matching replay skips payment while a mismatched reuse gets `409 Conflict`:
 
 ```typescript
-const httpServer = new x402HTTPResourceServer(resourceServer, routes)
-  .onProtectedRequest(async (context) => {
-    if (!context.paymentHeader) return;
+import express from "express";
+import { ExpressAdapter } from "@x402/express";
 
-    try {
-      const paymentPayload = JSON.parse(
-        Buffer.from(context.paymentHeader, "base64").toString("utf-8"),
-      );
-      const paymentId = extractPaymentIdentifier(paymentPayload);
+const httpServer = new x402HTTPResourceServer(resourceServer, routes);
+const app = express();
 
-      if (paymentId) {
-        const cached = idempotencyCache.get(paymentId);
-        if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
-          return { grantAccess: true }; // Skip payment, serve from cache
-        }
-      }
-    } catch {
-      // Invalid payment header, continue to normal payment flow
-    }
-  });
+// Run before the x402 payment middleware: a replay with the same payment ID
+// and the same request fingerprint is served from the cache; the same ID on a
+// different request is rejected with 409 Conflict.
+app.use((req, res, next) => {
+  const paymentHeader = req.header("payment-signature") ?? req.header("x-payment");
+  if (!paymentHeader) return next();
+
+  let paymentPayload: PaymentPayload;
+  try {
+    paymentPayload = JSON.parse(Buffer.from(paymentHeader, "base64").toString("utf-8"));
+  } catch {
+    return next(); // Invalid payment header, continue to normal payment flow
+  }
+
+  const paymentId = extractPaymentIdentifier(paymentPayload);
+  const cached = paymentId ? idempotencyCache.get(paymentId) : undefined;
+  if (!cached || Date.now() - cached.timestamp >= CACHE_TTL_MS) return next();
+
+  const url = new ExpressAdapter(req).getUrl();
+  if (cached.fingerprint !== requestFingerprint(paymentPayload, req.method, url)) {
+    return res.status(409).json({ error: "payment id reused for a different request" });
+  }
+  return res.json(cached.response); // Skip payment, serve from cache
+});
+
+app.use(paymentMiddlewareFromHTTPServer(httpServer));
 ```
 
 </Tab>
@@ -347,6 +392,8 @@ declare_payment_identifier_extension(required=True)
 Store responses after successful payment settlement:
 
 ```python
+import hashlib
+import json
 import time
 from x402.schemas import SettleContext
 from x402.extensions.payment_identifier import extract_payment_identifier
@@ -355,11 +402,28 @@ from x402.extensions.payment_identifier import extract_payment_identifier
 idempotency_cache: dict = {}
 CACHE_TTL_SECONDS = 60 * 60  # 1 hour
 
+def request_fingerprint(payment_payload, method: str, url: str) -> str:
+    accepted = payment_payload.accepted
+    material = [
+        accepted.scheme,
+        accepted.network,
+        accepted.asset.lower(),
+        accepted.amount,
+        accepted.pay_to.lower(),
+        method.upper(),
+        url,
+    ]
+    return hashlib.sha256(json.dumps(material).encode()).hexdigest()
+
 async def after_settle(ctx: SettleContext) -> None:
     payment_id = extract_payment_identifier(ctx.payment_payload)
     if payment_id:
+        request = ctx.transport_context.request
         idempotency_cache[payment_id] = {
             "timestamp": time.time(),
+            "fingerprint": request_fingerprint(
+                ctx.payment_payload, request.method, request.adapter.get_url()
+            ),
             "response": {},  # your response data
         }
 
@@ -378,9 +442,16 @@ import json
 from fastapi import Request, Response
 from x402.schemas import PaymentPayload
 
+# Register the payment middleware first so it sits inside the idempotency
+# middleware. Starlette runs the last-added middleware first, so adding the
+# idempotency middleware below puts the cache check in front of payment.
+app.add_middleware(PaymentMiddlewareASGI, routes=routes, server=server)
+
 @app.middleware("http")
 async def idempotency_middleware(request: Request, call_next):
-    payment_header = request.headers.get("X-Payment")
+    payment_header = (
+        request.headers.get("payment-signature") or request.headers.get("x-payment")
+    )
     if payment_header:
         try:
             payment_data = json.loads(base64.b64decode(payment_header))
@@ -390,6 +461,16 @@ async def idempotency_middleware(request: Request, call_next):
             if payment_id:
                 cached = idempotency_cache.get(payment_id)
                 if cached and time.time() - cached["timestamp"] < CACHE_TTL_SECONDS:
+                    if cached["fingerprint"] != request_fingerprint(
+                        payment_payload, request.method, str(request.url)
+                    ):
+                        return Response(
+                            content=json.dumps(
+                                {"error": "payment id reused for a different request"}
+                            ),
+                            status_code=409,
+                            media_type="application/json",
+                        )
                     return Response(
                         content=json.dumps(cached["response"]),
                         media_type="application/json",
@@ -398,9 +479,6 @@ async def idempotency_middleware(request: Request, call_next):
             pass  # Invalid payment header, continue to normal flow
 
     return await call_next(request)
-
-# Add payment middleware AFTER idempotency middleware
-app.add_middleware(PaymentMiddlewareASGI, routes=routes, server=server)
 ```
 
 </Tab>
@@ -437,41 +515,148 @@ routes := x402http.RoutesConfig{
 }
 ```
 
-### Step 2: Extract Payment ID
+### Step 2: Cache Responses After Settlement
 
-Use the `ExtractPaymentIdentifier()` utility to get the payment ID from the payload:
+Store responses after successful payment settlement. `OnAfterSettle` runs only once the payment has settled, and its transport context carries the request that was served and the response body the handler produced:
 
 ```go
-import "github.com/x402-foundation/x402/go/v2/extensions/paymentidentifier"
+import (
+    "crypto/sha256"
+    "encoding/hex"
+    "encoding/json"
+    "strings"
+    "sync"
+    "time"
 
-// In your handler
-payload := c.MustGet("x402_payload").(x402.PaymentPayload)
+    x402 "github.com/x402-foundation/x402/go/v2"
+    "github.com/x402-foundation/x402/go/v2/extensions/paymentidentifier"
+    x402http "github.com/x402-foundation/x402/go/v2/http"
+)
 
-paymentID, err := paymentidentifier.ExtractPaymentIdentifier(payload, true)
-if err != nil {
-    // Handle invalid payment ID
-    c.JSON(400, gin.H{"error": err.Error()})
-    return
+type cachedResponse struct {
+    timestamp   time.Time
+    fingerprint string
+    contentType string
+    response    []byte
 }
 
-// Check for duplicate
-if existingResponse, found := processedPayments[paymentID]; found {
-    // Return cached response
-    c.JSON(200, existingResponse)
-    return
+// In-memory cache (use Redis in production). The key is the payment ID; the
+// stored fingerprint binds that ID to the request it was first served for.
+var (
+    processedPayments   = make(map[string]cachedResponse)
+    processedPaymentsMu sync.RWMutex
+)
+
+// Fingerprint the payment terms together with the HTTP request they are for.
+func requestFingerprint(payload x402.PaymentPayload, method, url string) string {
+    a := payload.Accepted
+    material, _ := json.Marshal([]string{
+        a.Scheme, a.Network, strings.ToLower(a.Asset), a.Amount,
+        strings.ToLower(a.PayTo), strings.ToUpper(method), url,
+    })
+    sum := sha256.Sum256(material)
+    return hex.EncodeToString(sum[:])
 }
+
+// server is the x402ResourceServer passed to the payment middleware.
+server.OnAfterSettle(func(ctx x402.SettleResultContext) error {
+    payload, ok := ctx.Payload.(x402.PaymentPayload)
+    if !ok {
+        return nil
+    }
+    paymentID, err := paymentidentifier.ExtractPaymentIdentifier(payload, false)
+    if err != nil || paymentID == "" {
+        return nil
+    }
+
+    transport, ok := ctx.TransportContext.(*x402http.HTTPTransportContext)
+    if !ok || transport.Request == nil {
+        return nil
+    }
+
+    processedPaymentsMu.Lock()
+    defer processedPaymentsMu.Unlock()
+    processedPayments[paymentID] = cachedResponse{
+        timestamp:   time.Now(),
+        fingerprint: requestFingerprint(payload, transport.Request.Method, transport.Request.Adapter.GetURL()),
+        contentType: transport.ResponseHeaders.Get("Content-Type"),
+        response:    transport.ResponseBody,
+    }
+    return nil
+})
 ```
 
-### Step 3: Cache Responses
+### Step 3: Check Cache Before Payment
 
-Store responses after successful payment processing:
+Check the cache in a Gin middleware registered before the payment middleware, so a matching replay skips payment while a mismatched reuse gets `409 Conflict`:
 
 ```go
-// In-memory cache (use Redis in production)
-var processedPayments = make(map[string]interface{})
+import (
+    "encoding/base64"
+    "encoding/json"
+    "net/http"
+    "time"
 
-// After processing payment
-processedPayments[paymentID] = responseData
+    "github.com/gin-gonic/gin"
+    x402 "github.com/x402-foundation/x402/go/v2"
+    "github.com/x402-foundation/x402/go/v2/extensions/paymentidentifier"
+    ginmw "github.com/x402-foundation/x402/go/v2/http/gin"
+)
+
+// Run before the x402 payment middleware: a replay with the same payment ID
+// and the same request fingerprint is served from the cache; the same ID on a
+// different request is rejected with 409 Conflict.
+r.Use(func(c *gin.Context) {
+    paymentHeader := c.GetHeader("PAYMENT-SIGNATURE")
+    if paymentHeader == "" {
+        paymentHeader = c.GetHeader("X-PAYMENT")
+    }
+    if paymentHeader == "" {
+        c.Next()
+        return
+    }
+
+    decoded, err := base64.StdEncoding.DecodeString(paymentHeader)
+    if err != nil {
+        c.Next()
+        return
+    }
+    var payload x402.PaymentPayload
+    if err := json.Unmarshal(decoded, &payload); err != nil {
+        c.Next()
+        return
+    }
+
+    paymentID, err := paymentidentifier.ExtractPaymentIdentifier(payload, false)
+    if err != nil || paymentID == "" {
+        c.Next()
+        return
+    }
+
+    processedPaymentsMu.RLock()
+    existing, found := processedPayments[paymentID]
+    processedPaymentsMu.RUnlock()
+    if !found || time.Since(existing.timestamp) >= time.Hour {
+        c.Next()
+        return
+    }
+
+    if existing.fingerprint != requestFingerprint(payload, c.Request.Method, ginmw.NewGinAdapter(c).GetURL()) {
+        c.JSON(http.StatusConflict, gin.H{"error": "payment id reused for a different request"})
+        c.Abort()
+        return
+    }
+
+    contentType := existing.contentType
+    if contentType == "" {
+        contentType = "application/json"
+    }
+    c.Data(http.StatusOK, contentType, existing.response)
+    c.Abort()
+})
+
+// Payment middleware — only runs for requests that pass the idempotency check.
+r.Use(ginmw.PaymentMiddleware(routes, server))
 ```
 
 </Tab>

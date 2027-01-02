@@ -49,7 +49,8 @@ type MiddlewareConfig struct {
 	// Custom settlement handler
 	SettlementHandler func(w http.ResponseWriter, r *http.Request, resp *x402.SettleResponse)
 
-	// Context timeout for payment operations
+	// Timeout for the payment work before the route handler and, counted again
+	// from zero, for the payment work after it
 	Timeout time.Duration
 }
 
@@ -107,7 +108,9 @@ func WithSettlementHandler(handler func(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-// WithTimeout sets the context timeout for payment operations.
+// WithTimeout sets the timeout for the payment work before the route handler and,
+// counted again from zero, for the payment work after it. The time the handler
+// takes does not count.
 func WithTimeout(timeout time.Duration) MiddlewareOption {
 	return func(c *MiddlewareConfig) {
 		c.Timeout = timeout
@@ -256,7 +259,7 @@ func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConf
 				handlePaymentError(w, result.Response)
 
 			case x402http.ResultPaymentVerified:
-				handlePaymentVerified(w, r, next, server, ctx, reqCtx, result, config)
+				handlePaymentVerified(w, r, next, server, r.Context(), reqCtx, result, config)
 			}
 		})
 	}
@@ -335,9 +338,12 @@ func handlePaymentVerified(w http.ResponseWriter, r *http.Request, next http.Han
 					if !ok {
 						err = fmt.Errorf("%v", rec)
 					}
+					cancelCtx, cancel := context.WithTimeout(ctx, config.Timeout)
+					defer cancel()
 					headers := server.ResolveCancelledSettlement(
 						result.CancellationDispatcher,
 						x402.VerifiedPaymentCancelOptions{
+							Ctx:    cancelCtx,
 							Reason: x402.CancellationReasonHandlerThrew,
 							Err:    err,
 						},
@@ -355,11 +361,16 @@ func handlePaymentVerified(w http.ResponseWriter, r *http.Request, next http.Han
 		}()
 	}
 
+	// The handler may outlast the timeout, so the payment work after it gets its own.
+	settleCtx, cancel := context.WithTimeout(ctx, config.Timeout)
+	defer cancel()
+
 	// Don't settle if response failed
 	if capture.statusCode >= 400 {
 		headers := server.ResolveCancelledSettlement(
 			result.CancellationDispatcher,
 			x402.VerifiedPaymentCancelOptions{
+				Ctx:            settleCtx,
 				Reason:         x402.CancellationReasonHandlerFailed,
 				ResponseStatus: capture.statusCode,
 			},
@@ -376,7 +387,7 @@ func handlePaymentVerified(w http.ResponseWriter, r *http.Request, next http.Han
 	}
 
 	settleResult := server.ProcessSettlement(
-		ctx,
+		settleCtx,
 		*result.PaymentPayload,
 		*result.PaymentRequirements,
 		nil,
