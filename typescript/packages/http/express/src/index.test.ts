@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import express from "express";
 import http from "node:http";
+import { gzipSync } from "node:zlib";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Request, Response } from "express";
@@ -708,6 +709,71 @@ describe("paymentMiddleware", () => {
     expect(originalWrite).toHaveBeenCalledWith("hello ");
     expect(originalFlushHeaders).toHaveBeenCalled();
     expect(originalEnd).toHaveBeenCalledWith("world");
+  });
+
+  it("captures explicit encodings and writeHead headers for delivery binding", async () => {
+    setupMockHttpServer(
+      {
+        type: "payment-verified",
+        paymentPayload: mockPaymentPayload,
+        paymentRequirements: mockPaymentRequirements,
+      },
+      { success: true, headers: { "PAYMENT-RESPONSE": "settled" } },
+    );
+    const middleware = paymentMiddleware(
+      mockRoutes,
+      {} as unknown as x402ResourceServer,
+      undefined,
+      undefined,
+      false,
+    );
+    const req = createMockRequest();
+    const res = createMockResponse();
+    await middleware(
+      req,
+      res,
+      vi.fn(() => {
+        res.writeHead(200, { "Content-Encoding": "gzip" });
+        res.write("e9", "hex");
+        res.end("w6k=", "base64");
+      }),
+    );
+    const settlementArgs = mockProcessSettlement.mock.calls[0][3];
+    expect(settlementArgs.responseBody).toEqual(Buffer.from([0xe9, 0xc3, 0xa9]));
+    expect(settlementArgs.responseHeaders["content-encoding"]).toBe("gzip");
+  });
+
+  it.each([
+    { method: "HEAD", status: 200 },
+    { method: "GET", status: 204 },
+    { method: "GET", status: 304 },
+  ])("captures empty delivered body for $method $status", async ({ method, status }) => {
+    setupMockHttpServer(
+      {
+        type: "payment-verified",
+        paymentPayload: mockPaymentPayload,
+        paymentRequirements: mockPaymentRequirements,
+      },
+      { success: true, headers: { "PAYMENT-RESPONSE": "settled" } },
+    );
+    const middleware = paymentMiddleware(
+      mockRoutes,
+      {} as unknown as x402ResourceServer,
+      undefined,
+      undefined,
+      false,
+    );
+    const req = createMockRequest({ method });
+    const res = createMockResponse();
+    await middleware(
+      req,
+      res,
+      vi.fn(() => {
+        res.statusCode = status;
+        res.end("suppressed body");
+      }),
+    );
+    expect(mockProcessSettlement.mock.calls[0][3].responseBody).toBeUndefined();
   });
 
   it("replays buffered writeHead, write, and flushHeaders when the handler returns >= 400", async () => {
@@ -1806,6 +1872,21 @@ describe("before-handler receipt survives a failing handler", () => {
     app.get("/api/ok", (_req, res) => {
       res.status(200).json({ data: "protected" });
     });
+    app.get("/api/encoded", (_req, res) => {
+      res.write("e9", "hex");
+      res.end("w6k=", "base64");
+    });
+    app.get("/api/gzip", (_req, res) => {
+      res.writeHead(200, { "Content-Encoding": "gzip" });
+      res.end(gzipSync("payload"));
+    });
+    app.get("/api/no-content", (_req, res) => {
+      res.statusCode = 204;
+      res.end("suppressed body");
+    });
+    app.head("/api/head", (_req, res) => {
+      res.end("suppressed body");
+    });
 
     server = app.listen(0);
     await new Promise<void>(resolve => server.once("listening", () => resolve()));
@@ -1851,6 +1932,32 @@ describe("before-handler receipt survives a failing handler", () => {
     expect(result.status).toBe(200);
     expect(result.headers[RECEIPT_HEADER]).toBe(AFTER_HANDLER_RECEIPT);
     expect(mockProcessSettlement).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { path: "/api/encoded", method: "GET", bytes: Buffer.from([0xe9, 0xc3, 0xa9]) },
+    { path: "/api/gzip", method: "GET", bytes: gzipSync("payload") },
+    { path: "/api/no-content", method: "GET", bytes: Buffer.alloc(0) },
+    { path: "/api/head", method: "HEAD", bytes: Buffer.alloc(0) },
+  ])("captures actual wire entity bytes for $path", async ({ path, method, bytes }) => {
+    const received = await new Promise<Buffer>((resolve, reject) => {
+      const request = http.request({ host: "127.0.0.1", port, path, method }, response => {
+        const chunks: Buffer[] = [];
+        response.on("data", chunk => chunks.push(Buffer.from(chunk)));
+        response.on("end", () => resolve(Buffer.concat(chunks)));
+        response.on("error", reject);
+      });
+      request.on("error", reject);
+      request.end();
+    });
+    const transport = mockProcessSettlement.mock.calls[0][3];
+    expect(received).toEqual(bytes);
+    if (path === "/api/no-content" || path === "/api/head") {
+      expect(transport.responseBody).toBeUndefined();
+    } else {
+      expect(transport.responseBody).toEqual(received);
+    }
+    if (path === "/api/gzip") expect(transport.responseHeaders["content-encoding"]).toBe("gzip");
   });
 
   it("adds no receipt for a flow that has not settled before the handler", async () => {

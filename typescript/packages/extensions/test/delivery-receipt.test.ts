@@ -316,6 +316,23 @@ describe("v2 delivery fields", () => {
     ).toBe(false);
   });
 
+  it("does not fold distinct case-sensitive payer addresses", async () => {
+    const pair = await generateES256KKeyPair();
+    const signer = await createES256KSigner(pair.privateKey, "did:web:example.com#k");
+    const network = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
+    // A synthetic Base58 address and its case-distinct spelling.
+    const payer = "7TTGKXuhDL4XHeo2J2ZfKijhY4J8wYhPMHagzdUh6ZSQ";
+    const receipt = await createReceiptJWS(
+      { ...input, payer, network, response: { body: BODY, amount: "12" } },
+      signer,
+    );
+    const offer = { resourceUrl: RESOURCE, network, amount: "12", scheme: "exact" } as DecodedOffer;
+    expect(verifyReceiptMatchesOffer(receipt, offer, [payer])).toBe(true);
+    expect(
+      verifyReceiptMatchesOffer(receipt, offer, ["7tTGKXuhDL4XHeo2J2ZfKijhY4J8wYhPMHagzdUh6ZSQ"]),
+    ).toBe(false);
+  });
+
   it("validates v2 with resolved and embedded JWS keys", async () => {
     const pair = await generateES256KKeyPair();
     const signer = {
@@ -412,8 +429,10 @@ describe("settled amount and transport data", () => {
     };
     expect(await settle(http)).toMatchObject({
       requestHash: digest("original input"),
-      amount: "500",
+      amount: "",
     });
+    expect((await settle(http, "exact", "500")).amount).toBe("500");
+    expect((await settle(http, "exact", "501")).amount).toBe("501");
     expect((await settle(http, "upto", "13")).amount).toBe("13");
     expect((await settle(http, "upto")).amount).toBe("");
   });

@@ -75,8 +75,12 @@ export function verifyReceiptMatchesOffer(
   }
   const resourceUrlMatch = payload.resourceUrl === offer.resourceUrl;
   const networkMatch = payload.network === offer.network;
-  const payerMatch = payerAddresses.some(
-    addr => payload.payer.toLowerCase() === addr.toLowerCase(),
+  // EVM checksummed addresses encode the same bytes across letter case.
+  // Case-sensitive addresses (such as Solana Base58) must not be folded.
+  const payerMatch = payerAddresses.some(addr =>
+    payload.network.startsWith("eip155:")
+      ? payload.payer.toLowerCase() === addr.toLowerCase()
+      : payload.payer === addr,
   );
   const issuedRecently = Math.floor(Date.now() / 1000) - payload.issuedAt < maxAgeSeconds;
 

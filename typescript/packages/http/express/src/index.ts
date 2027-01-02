@@ -32,6 +32,71 @@ export function setSettlementOverrides(res: Response, overrides: SettlementOverr
   res.setHeader(SETTLEMENT_OVERRIDES_HEADER, JSON.stringify(overrides));
 }
 
+type BufferedResponseCall = readonly [string, readonly unknown[]];
+
+/**
+ * Capture the actual identity-encoded entity bytes presented to Node.
+ *
+ * @param method - Request method
+ * @param status - HTTP response status
+ * @param calls - Buffered response calls
+ * @returns Response content bytes, or undefined when HTTP suppresses the entity
+ */
+function captureResponseEntity(
+  method: string,
+  status: number,
+  calls: readonly BufferedResponseCall[],
+): Buffer | undefined {
+  if (method === "HEAD" || status === 204 || status === 304) return undefined;
+  return Buffer.concat(
+    calls.flatMap(([operation, args]) => {
+      if (operation !== "write" && operation !== "end") return [];
+      const [chunk, encoding] = args;
+      if (typeof chunk === "string")
+        return [
+          Buffer.from(
+            chunk,
+            typeof encoding === "string" ? (encoding as BufferEncoding) : undefined,
+          ),
+        ];
+      if (chunk instanceof Uint8Array) return [Buffer.from(chunk)];
+      return [];
+    }),
+  );
+}
+
+/**
+ * writeHead is buffered, so explicit content-encoding may not appear in
+ * getHeaders yet. Conservatively record any direct nonidentity coding so
+ * delivery receipts do not sign compressed bytes as identity bytes.
+ *
+ * @param headers - Header view used by settlement hooks
+ * @param calls - Buffered response calls
+ */
+function captureBufferedContentEncoding(
+  headers: Record<string, string>,
+  calls: readonly BufferedResponseCall[],
+): void {
+  for (const [operation, args] of calls) {
+    if (operation !== "writeHead") continue;
+    const [, second, third] = args;
+    const direct = typeof second === "string" ? third : second;
+    if (!direct || typeof direct !== "object") continue;
+    const entries = Array.isArray(direct)
+      ? Array.from({ length: Math.floor(direct.length / 2) }, (_, index) => [
+          String(direct[index * 2]),
+          direct[index * 2 + 1],
+        ])
+      : Object.entries(direct);
+    for (const [name, value] of entries) {
+      if (String(name).toLowerCase() !== "content-encoding" || value == null) continue;
+      const coding = String(value);
+      if (coding.trim() && coding.trim().toLowerCase() !== "identity")
+        headers["content-encoding"] = coding;
+    }
+  }
+}
+
 const verifiedPayments = new WeakMap<Request, VerifiedPayment>();
 
 /**
@@ -384,12 +449,7 @@ export function paymentMiddlewareFromHTTPServer(
 
         try {
           // Build response body buffer from buffered write/end calls
-          const responseBody = Buffer.concat(
-            bufferedCalls.flatMap(([m, args]) =>
-              (m === "write" || m === "end") && args[0] ? [Buffer.from(args[0])] : [],
-            ),
-          );
-
+          const responseBody = captureResponseEntity(req.method, res.statusCode, bufferedCalls);
           const responseHeaders: Record<string, string> = {};
           for (const [key, value] of Object.entries(res.getHeaders())) {
             if (value != null) {
@@ -397,6 +457,7 @@ export function paymentMiddlewareFromHTTPServer(
             }
           }
 
+          captureBufferedContentEncoding(responseHeaders, bufferedCalls);
           const settleResult = await httpServer.processSettlement(
             paymentPayload,
             paymentRequirements,

@@ -309,9 +309,7 @@ export function createOfferReceiptExtension(
           response.requestBody = getRawRequestBody(transport.request);
         }
         if (response && config?.includeAmount === true) {
-          response.amount =
-            context.result.amount ??
-            (context.requirements.scheme === "exact" ? context.requirements.amount : undefined);
+          response.amount = context.result.amount;
         }
         const signedReceipt: SignedReceipt = await issuer.issueReceipt(
           resourceUrl,

@@ -97,7 +97,7 @@ declareOfferReceiptExtension({ includeResponseDigest: true, includeAmount: true 
 - HTTP uses the original response bytes. Missing or already compressed bytes give a v1 receipt. An empty body is a valid v2 input.
 - For an optional request digest, supply `createOfferReceiptExtension(issuer, request => capturedBytes.get(request.adapter))`, where your application keeps original request bytes in a per-request map. Return `undefined` when unavailable. Never reconstruct bytes from parsed JSON.
 - MCP hashes the canonical JSON of `content`, `structuredContent` when present, and `isError` when present, including `false`. Exclude top-level `_meta` and other fields. Preserve exact integers as strings before the handler returns.
-- `includeAmount` is optional and defaults to false. Only the settled amount or the accepted exact price can be included. An unknown amount stays unbound.
+- `includeAmount` is optional and defaults to false. Only the settlement-reported actual amount can be included. An unknown amount stays unbound, even for an exact quote: some exact schemes tolerate overpayment.
 
 After checking the signature and the signer's authority, require the bindings your application needs. For HTTP bytes, compare `(await hashResponseBody(bytes, "raw")).hash` with the signed `contentHash` for `raw` responses. For `jcs`, pass the parsed I-JSON value to `hashResponseBody(value, "jcs")`. Check `requestHash` against the original request bytes and `amount` against the expected settlement separately. A matching digest does not establish buyer acceptance or independent settlement.
 
