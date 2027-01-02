@@ -102,10 +102,9 @@ func IsEIP1271SignatureRejection(err error) bool {
 			return true
 		}
 		msg := strings.ToLower(err.Error())
-		if strings.Contains(msg, "too short") ||
+		if strings.Contains(msg, "invalid return value from isvalidsignature") ||
 			strings.Contains(msg, "invalid return type from isvalidsignature") ||
-			strings.Contains(msg, "failed to unpack result") ||
-			strings.Contains(msg, "returned no data") {
+			strings.Contains(msg, "failed to unpack result") {
 			return true
 		}
 		if IsContractRevert(err) {

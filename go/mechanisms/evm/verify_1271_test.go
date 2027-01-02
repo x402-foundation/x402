@@ -171,3 +171,25 @@ func TestIsEIP1271SignatureRejectionHTTPErrorIsNotRejection(t *testing.T) {
 		t.Fatalf("HTTP 429 with a revert body classified as a signature rejection: %v", err)
 	}
 }
+
+func TestIsEIP1271SignatureRejectionTransportTextIsNotRejection(t *testing.T) {
+	cases := []error{
+		errors.New("http: no data"),
+		errors.New("proxy returned no data"),
+		errors.New("tls: insufficient data"),
+		errors.New("abi: cannot decode payload: too short"),
+		rpc.HTTPError{StatusCode: 502, Status: "502 Bad Gateway", Body: []byte("returned no data")},
+	}
+	for _, err := range cases {
+		if IsEIP1271SignatureRejection(err) {
+			t.Fatalf("transport error classified as a signature rejection: %v", err)
+		}
+	}
+}
+
+func TestIsEIP1271SignatureRejectionShortReturnIsRejection(t *testing.T) {
+	err := errors.New("invalid return value from isValidSignature: too short")
+	if !IsEIP1271SignatureRejection(err) {
+		t.Fatalf("short isValidSignature return was not classified as a rejection: %v", err)
+	}
+}

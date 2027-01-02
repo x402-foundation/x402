@@ -4,7 +4,7 @@ try:
     from eth_account.messages import encode_typed_data as _encode_typed_data
     from eth_keys import keys
     from eth_utils import keccak
-    from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3Exception
+    from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 except ImportError as e:
     raise ImportError(
         "EVM mechanism requires ethereum packages. Install with: pip install x402[evm]"
@@ -25,27 +25,6 @@ EIP1271CheckStatus = Literal["valid", "invalid", "rejected"]
 
 class SignatureCheckUnavailableError(Exception):
     """An RPC call a signature check needed failed, so nothing was decided about the signature."""
-
-
-def _is_contract_rejection(error: Exception) -> bool:
-    """Report whether a failed ``isValidSignature`` call is the wallet answering, not a failed read.
-
-    web3 raises ``ContractLogicError`` for a revert, including its ``ContractCustomError`` and
-    ``ContractPanicError`` subclasses, whose text carries no "revert", and
-    ``BadFunctionCallOutput`` for an empty return. Any other web3 error and any transport error
-    is a failed read. For a signer that raises plain exceptions, the revert text decides.
-
-    Args:
-        error: The exception raised by the ``isValidSignature`` call.
-
-    Returns:
-        True if the wallet rejected the signature, False if the call did not get an answer.
-    """
-    if isinstance(error, ContractLogicError | BadFunctionCallOutput):
-        return True
-    if isinstance(error, Web3Exception | OSError):
-        return False
-    return is_contract_revert(error)
 
 
 def verify_eoa_signature(
@@ -136,18 +115,35 @@ def rpc_read_failure_message(
     return truncate_error_message(stripped) if stripped else fallback
 
 
+def _http_status_failure(error: BaseException) -> bool:
+    """True when the error is an HTTP response outside 2xx."""
+    current: BaseException | None = error
+    for _ in range(8):
+        if current is None:
+            return False
+        response = getattr(current, "response", None)
+        status = getattr(response, "status_code", None)
+        if not isinstance(status, int):
+            status = getattr(current, "status_code", None)
+        if isinstance(status, int) and (status < 200 or status >= 300):
+            return True
+        # requests.HTTPError is a non-2xx even when the response object is absent.
+        if type(current).__name__ == "HTTPError":
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def is_eip1271_rejection(error: BaseException) -> bool:
     """Whether isValidSignature answered and did not accept."""
-    try:
-        from web3.exceptions import ContractLogicError
-    except ImportError:
-        ContractLogicError = None
+    if _http_status_failure(error):
+        return False
 
     current: BaseException | None = error
     for _ in range(8):
         if current is None:
             return False
-        if ContractLogicError is not None and isinstance(current, ContractLogicError):
+        if isinstance(current, ContractLogicError | BadFunctionCallOutput):
             return True
         if getattr(current, "code", None) == 3:
             return True
@@ -158,12 +154,7 @@ def is_eip1271_rejection(error: BaseException) -> bool:
                 return True
         if isinstance(current, Exception) and is_contract_revert(current):
             return True
-        message = str(current).lower()
-        if (
-            "no data" in message
-            or "could not decode contract function call" in message
-            or "insufficient data" in message
-        ):
+        if "could not decode contract function call" in str(current).lower():
             return True
         current = current.__cause__ or current.__context__
     return False

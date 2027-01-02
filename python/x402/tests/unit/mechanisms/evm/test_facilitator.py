@@ -7,6 +7,7 @@ from json import JSONDecodeError
 from unittest.mock import patch
 
 import pytest
+import requests
 from eth_account import Account
 from eth_keys.constants import SECPK1_N
 from web3.exceptions import (
@@ -706,6 +707,30 @@ class TestVerify:
         assert result.invalid_reason == ERR_FAILED_TO_VERIFY_SIGNATURE
         assert signer.transfer_simulation_calls == 0
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            requests.exceptions.HTTPError("502 Server Error: upstream said execution reverted"),
+            requests.exceptions.HTTPError("429 Client Error: Too Many Requests: no data"),
+            requests.exceptions.HTTPError("503 Server Error: insufficient data"),
+            ConnectionError("HTTP 502: no data from proxy"),
+            OSError("tls: insufficient data"),
+        ],
+    )
+    def test_deployed_erc1271_http_or_transport_text_is_retryable(self, error):
+        signer = MockFacilitatorSigner(
+            typed_data_valid=True,
+            code=b"\x01",
+            is_valid_signature_error=error,
+        )
+        result = ExactEvmFacilitatorScheme(signer).verify(
+            make_payment_payload(signature="0x" + "22" * 66),
+            make_requirements(),
+        )
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_FAILED_TO_VERIFY_SIGNATURE
+        assert signer.transfer_simulation_calls == 0
+
     def test_undeployed_erc6492_passes_when_deploy_and_transfer_simulate(self):
         signer = MockFacilitatorSigner(
             typed_data_valid=False,
@@ -1396,6 +1421,20 @@ class TestVerifyV1:
         assert result.success is False
         assert result.error_reason == ERR_INVALID_PAYLOAD
         assert result.error_message.startswith(f"{malformed_field(parent, key)} must be ")
+        assert signer.write_calls == 0
+
+    def test_settle_rejects_deployed_wrong_magic_without_broadcast(self):
+        signer = MockFacilitatorSigner(
+            typed_data_valid=False,
+            code=b"\x01",
+            is_valid_signature_result=bytes.fromhex("ffffffff"),
+        )
+        result = ExactEvmSchemeV1(signer).settle(
+            make_payment_payload_v1(signature="0x" + "22" * 66),
+            make_requirements_v1(),
+        )
+        assert result.success is False
+        assert result.error_reason == ERR_INVALID_SIGNATURE
         assert signer.write_calls == 0
 
 

@@ -190,17 +190,15 @@ func VerifyPermit2(
 		defer cancelSimulation()
 	}
 
-	// One payer code lookup serves the signature check and the deployed-contract fallback below.
-	// A lookup that fails is an RPC failure, not an invalid signature; it is reported after the
-	// asset check so error precedence is unchanged.
+	// One payer code lookup serves the signature check. A lookup that fails is an RPC failure,
+	// not an invalid signature; it is reported after the asset check so error precedence is unchanged.
 	payerCode, payerCodeErr := signer.GetCode(ctx, payer)
 	var (
 		sigValid bool
-		sigData  *evm.ERC6492SignatureData
 		sigErr   error
 	)
 	if payerCodeErr == nil {
-		sigValid, sigData, sigErr = verifyPermit2Signature(ctx, knownCodeSigner{signer, payer, payerCode}, permit2Payload.Permit2Authorization, signatureBytes, chainID)
+		sigValid, _, sigErr = verifyPermit2Signature(ctx, knownCodeSigner{signer, payer, payerCode}, permit2Payload.Permit2Authorization, signatureBytes, chainID)
 	}
 
 	assetReason, assetErr := assetCheck.Await()
@@ -216,17 +214,14 @@ func VerifyPermit2(
 	}
 
 	if sigErr != nil || !sigValid {
-		// Check if payer is a deployed smart contract.
-		deployed := false
-		if sigData != nil {
-			deployed = sigData.CodeDeployed
-		} else {
-			deployed = len(payerCode) > 0
-		}
+		deployed := len(payerCode) > 0
 		if !deployed {
 			return nil, x402.NewVerifyError(ErrPermit2InvalidSignature, payer, "invalid signature")
 		}
-		// Deployed smart contract: fall through to simulation
+		if sigErr != nil && !evm.IsEIP1271SignatureRejection(sigErr) {
+			return nil, x402.NewVerifyError(ErrPermit2FailedToVerifySignature, payer, "payer signature lookup failed")
+		}
+		return nil, x402.NewVerifyError(ErrPermit2InvalidSignature, payer, "invalid signature")
 	}
 
 	// Early return when simulation is disabled

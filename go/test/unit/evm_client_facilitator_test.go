@@ -1155,6 +1155,39 @@ func TestVerifyEIP3009V1RejectsOverpayment(t *testing.T) {
 	}
 }
 
+func TestSettleEIP3009V1RejectsDeployedWrongMagic(t *testing.T) {
+	payer := "0x1234567890123456789012345678901234567890"
+	signer := &mockFacilitatorSigner{
+		codeByAddress: map[string][]byte{
+			strings.ToLower(payer):                       {0x60},
+			"0x036cbd53842c5426634e7929541ec2318f3dcf7e": {0x60},
+		},
+		getCodeCalls: map[string]int{},
+		readContractFn: func(_ string, _ []byte, functionName string, _ ...interface{}) (interface{}, error) {
+			if functionName == "isValidSignature" {
+				return []byte{0xff, 0xff, 0xff, 0xff}, nil
+			}
+			return nil, nil
+		},
+	}
+	scheme := evmv1facilitator.NewExactEvmSchemeV1(signer, nil)
+	_, err := scheme.Settle(
+		context.Background(),
+		defaultEIP3009PayloadV1("0x"+strings.Repeat("77", 96)),
+		defaultEIP3009RequirementsV1(t),
+		nil,
+	)
+	if err == nil {
+		t.Fatal("expected settle to reject a wrong isValidSignature magic value")
+	}
+	if !strings.Contains(err.Error(), evmv1facilitator.ErrInvalidSignature) {
+		t.Fatalf("expected %q, got %v", evmv1facilitator.ErrInvalidSignature, err)
+	}
+	if signer.lastWriteFunctionName != "" {
+		t.Fatalf("settle broadcast %q after a wrong magic value", signer.lastWriteFunctionName)
+	}
+}
+
 func TestVerifyEIP3009SimulationParity(t *testing.T) {
 	ctx := context.Background()
 	requirements := defaultEIP3009Requirements()
