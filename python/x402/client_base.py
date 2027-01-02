@@ -711,7 +711,9 @@ class x402ClientBase:
         if not self._registered_extensions:
             return payment_payload
 
-        enriched = payment_payload
+        # Extensions may change the payload in place, so they work on a copy and the
+        # payload handed to the failure hooks stays as it was created.
+        enriched = payment_payload.model_copy(deep=True)
         for extension in self._registered_extensions.values():
             enrich = getattr(extension, "enrich_payment_payload", None)
             if enrich is None:
