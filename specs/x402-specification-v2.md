@@ -507,7 +507,7 @@ List discoverable x402 resources from the Bazaar.
 
 | Parameter | Type     | Required | Description                                 | Default |
 | --------- | -------- | -------- | ------------------------------------------- | ------- |
-| `type`    | `string` | Optional | Filter by resource type (e.g., "http")      | -       |
+| `type`    | `string` | Optional | Filter by resource type (`http` or `mcp`)    | -       |
 | `payTo`   | `string` | Optional | Filter by payment recipient address          | -       |
 | `scheme`  | `string` | Optional | Filter by payment scheme (e.g., "exact")    | -       |
 | `network` | `string` | Optional | Filter by payment network (e.g., "eip155:8453") | -   |
@@ -543,28 +543,67 @@ List discoverable x402 resources from the Bazaar.
     }
   ],
   "pagination": {
-    "limit": 10,
+    "limit": 20,
     "offset": 0,
     "total": 1
   }
 }
 ```
 
+**Response Fields:**
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `x402Version` | `number` | Required | Protocol version of this response (`2`) |
+| `items` | `array` | Required | Discovered resources (§8.3) |
+| `pagination` | `object` | Required | Pagination details |
+| `pagination.limit` | `number` | Required | Maximum number of results per page |
+| `pagination.offset` | `number` | Required | Number of results skipped |
+| `pagination.total` | `number` | Required | Total number of resources matching the filter |
+
+List paging is defined by `limit`, `offset`, and `total`: `limit` accepts 1–100 with a default of 20, `offset` defaults to 0, and `total` is the full count of matching resources.
+
 ### 8.2 GET /discovery/search
 
-Search semantics and response shape are defined in the Bazaar extension specification at
-`specs/extensions/bazaar.md`, since this endpoint is extension-specific behavior.
+Search semantics are defined in the Bazaar extension specification at
+`specs/extensions/bazaar.md`. The response returns matching resources in a `resources` array with best-effort pagination:
+
+**Response Fields:**
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `x402Version` | `number` | Required | Protocol version of this response (`2`) |
+| `resources` | `array` | Required | Discovered resources (§8.3) |
+| `partialResults` | `boolean` | Optional | `true` when additional matching resources were omitted from this response |
+| `pagination` | `object` or `null` | Optional | Present only when the facilitator paginates search results |
+| `pagination.limit` | `number` | Required when `pagination` is an object | Number of results in this page |
+| `pagination.cursor` | `string` or `null` | Required when `pagination` is an object | Continuation token for the next page, or `null` when there is none |
+
+A facilitator MAY ignore `limit` and `cursor`, or return fewer results than requested. `partialResults: true` means matching resources were truncated; an absent or `null` `pagination` is not an error.
 
 ### 8.3 Discovered Resource Fields
 
+Each entry in the `items` array of a list response (§8.1) and the `resources` array of a search response (§8.2) contains the following fields:
+
 | Field Name    | Type     | Required | Description                                                     |
 | ------------- | -------- | -------- | --------------------------------------------------------------- |
-| `resource`    | `string` | Required | The resource URL or identifier being monetized                  |
-| `type`        | `string` | Required | Resource type (currently "http" for HTTP endpoints)             |
+| `resource`    | `string` | Required | The resource URL or identifier being monetized. For `mcp` resources, the MCP server URL, optionally with a facilitator-chosen fragment (see MCP tool identity below) |
+| `type`        | `string` | Required | Resource type: `http` or `mcp`                                  |
 | `x402Version` | `number` | Required | Protocol version supported by the resource                      |
 | `accepts`     | `array`  | Required | Array of PaymentRequirements objects specifying payment methods |
-| `lastUpdated` | `string` | Required | ISO 8601 timestamp of when the resource was last updated        |
+| `lastUpdated` | `string` | Required | ISO 8601 timestamp of when the catalog record last changed      |
+| `description` | `string` | Optional | Human-readable description of the resource                      |
+| `mimeType`    | `string` | Optional | MIME type of the resource response                              |
+| `serviceName` | `string` | Optional | Human-readable name for the service hosting the resource        |
+| `tags`        | `array`  | Optional | Array of short topical tags for discovery search                |
+| `iconUrl`     | `string` | Optional | Absolute `http` or `https` URL to a service icon                |
 | `extensions`  | `object` | Optional | Additional extension payloads associated with this discovered resource |
+
+**MCP tool identity.** For `type: "mcp"`, the tool is identified by the tuple (`resource` without its fragment, `extensions.bazaar.info.input.toolName`); see the [bazaar extension](extensions/bazaar.md). Facilitators MAY store `resource` with or without a `#toolName` fragment, and the stored string stays intact — the fragment drops out only when the identity tuple is built. Readers cut `resource` at the first `#`, if any, and compare the remainder verbatim, together with `extensions.bazaar.info.input.toolName`. No normalization of scheme, host, path, or query is applied (no trailing-slash, case, percent-encoding, or default-port normalization): `https://x/y#tool` and `https://x/y` identify the same resource, while `https://x/y/` identifies a different one. Clients MUST take the tool name from `extensions.bazaar.info.input.toolName` and MUST NOT parse it from `resource`; a fragment in `resource` is chosen by the facilitator and carries no meaning.
+
+**Unknown members.** Readers MUST ignore object members they do not recognize. Members not listed above — for example, a facilitator-specific `quality` object found in some live records — are non-normative.
+
+**`lastUpdated`.** `lastUpdated` is the time the catalog record last changed. Observations of the resource that do not change the record, such as a liveness check, MUST NOT update `lastUpdated`; the time of such an observation belongs in its own field.
 
 ### 8.4 Bazaar Concept
 
