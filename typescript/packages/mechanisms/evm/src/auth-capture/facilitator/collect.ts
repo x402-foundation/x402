@@ -228,12 +228,12 @@ export async function verifyCollect(
     return { isValid: false, invalidReason: Errors.ErrInvalidPayloadFormat, payer };
   }
 
-  const hasChargeCompletion = collectChargeAmount(wirePayload) !== undefined;
+  const chargeAmount = collectChargeAmount(wirePayload);
   const isCharge = extra.paymentFlow === "authorization";
 
   if (
-    (!isCharge && hasChargeCompletion) ||
-    (isCharge && requireChargeCompletion && !hasChargeCompletion)
+    (!isCharge && chargeAmount !== undefined) ||
+    (isCharge && requireChargeCompletion && chargeAmount === undefined)
   ) {
     return { isValid: false, invalidReason: Errors.ErrInvalidPayloadFormat, payer };
   }
@@ -292,9 +292,9 @@ export async function verifyCollect(
     }
   }
 
-  // The canonical collectors strip the ERC-6492 wrapper onchain, so pre-verify checks the
-  // inner signature while settlement forwards the wrapper untouched.
-  // Classification only rejects when the ERC-6492 wrapper cannot be decoded.
+  // Collectors strip the ERC-6492 wrapper onchain, so verify checks the inner signature
+  // while settlement forwards the wrapper untouched.
+  // An undecodable wrapper is rejected as an invalid auth-capture signature.
   const classification = await classifyErc6492Payer(submitter, wirePayload.signature, payer).catch(
     () => undefined,
   );
@@ -350,11 +350,7 @@ export async function verifyCollect(
   let settleAmount = unpacked.amount;
   let fee = defaultSubmittedFee(extra, settleAmount);
 
-  if (hasChargeCompletion) {
-    const chargeAmount = collectChargeAmount(wirePayload);
-    if (chargeAmount === undefined) {
-      return { isValid: false, invalidReason: Errors.ErrInvalidPayloadFormat, payer };
-    }
+  if (chargeAmount !== undefined) {
     settleAmount = BigInt(chargeAmount);
     if (settleAmount <= 0n || settleAmount > unpacked.amount) {
       return { isValid: false, invalidReason: Errors.ErrAmountMismatch, payer };
@@ -403,7 +399,7 @@ export async function verifyCollect(
     }
   }
 
-  if (hasChargeCompletion) {
+  if (chargeAmount !== undefined) {
     const authorizerSignature = collectAuthorizerSignature(wirePayload);
     // A delegated authorizer signs at settle time, after authenticating the caller.
     if (authorizerSignature) {

@@ -210,7 +210,7 @@ function lifecycleFormatError(wirePayload: AuthCaptureLifecyclePayload): string 
   if (isCapturePayload(wirePayload) || isVoidPayload(wirePayload) || isRefundPayload(wirePayload)) {
     return undefined;
   }
-  const { type, voidAuthorizerSignature } = wirePayload as AuthCaptureLifecyclePayload;
+  const { type, voidAuthorizerSignature } = wirePayload;
   return type !== "capture" && voidAuthorizerSignature !== undefined
     ? Errors.ErrVoidAuthorizerSignature
     : Errors.ErrInvalidPayloadFormat;
