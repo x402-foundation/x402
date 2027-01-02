@@ -21,6 +21,26 @@ boundary passes the contract's published host conformance suite
 (`npx @bolyra/evc-conformance --host "<command>"`). EVC is an independent
 third-party contract and is not part of x402.
 
+## Replay state and shared storage
+
+The extension records two kinds of nonce, through two hooks with different
+shapes. A multi-instance server that keeps both in one durable store needs a
+small adapter for each.
+
+- **Challenge nonces** use `nonceStore` on the extension options:
+  `reserve(nonces, retainUntilUnix)`. The extension calls it with the one
+  challenge nonce a payment echoes and that challenge's expiry. Every
+  deployment uses it; the bundled store is in-memory and per-process.
+- **Verifier nonces** use `reserveNonces` on `createCommandVerifier`:
+  `(entries: EvcNonceEntry[]) => boolean | Promise<boolean>`, where each
+  entry is `{ issuer_key, nonce, retain_until }` with its own retention time.
+  It is called only for a verifier in EVC host nonce mode, which returns
+  `consume_nonces` on an allow. Without the callback such an allow is denied.
+  A verifier that records nonces itself needs no callback.
+
+Both must record atomically and return `false` when any nonce was already
+present.
+
 See the [documentation](../../../../../docs/extensions/authorization-evidence.mdx)
 and [`specs/extensions/authorization_evidence.md`](../../../../../specs/extensions/authorization_evidence.md)
 for the full protocol description.

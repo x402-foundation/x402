@@ -108,7 +108,7 @@ const client = createClient().registerExtension(
 
 **What about v1 clients?** v1 payloads cannot carry extensions, so declared routes always deny them (`authorization_evidence_required`). Fail-closed by design.
 
-**Multi-instance servers?** Set `challengeSecret` to a shared value and inject a shared `nonceStore`; the bundled store is per-process.
+**Multi-instance servers?** Set `challengeSecret` to a shared value and inject a shared `nonceStore`; the bundled store is per-process. `nonceStore` holds only the challenge nonces. A verifier in EVC host nonce mode also needs a shared `reserveNonces` on `createCommandVerifier`, which has a different shape: it receives `{ issuer_key, nonce, retain_until }` entries, each with its own retention time.
 
 <Note>
 The verifier subprocess is spawned per decision with a host-enforced timeout and output bound, and every abnormal verifier behavior — timeout, overflow, crash, malformed or out-of-registry verdict — denies the payment. The extension never fails open. On a route whose scheme verifies locally and skips facilitator verification (for example `batch-settlement`), the same gate runs after that local verification instead of before it, and still before the payment is accepted; a deny there is reported as an `onAfterVerify` abort, so the core also dispatches `onVerifiedPaymentCanceled` (`after_verify_aborted`).
