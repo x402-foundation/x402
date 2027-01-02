@@ -26,6 +26,7 @@ class ExactDefaultAssetInfo(_ExactDefaultAssetInfoRequired, total=False):
     supports_eip2612: bool
 
 
+# EIP-3009 entries must leave asset_transfer_method unset.
 DEFAULT_ASSETS: dict[str, list[ExactDefaultAssetInfo]] = {
     "eip155:8453": [
         {
