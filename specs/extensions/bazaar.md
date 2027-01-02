@@ -473,7 +473,7 @@ Search responses may include:
 | ----- | ---- | -------- | ----------- |
 | `partialResults` | `boolean` | No | `true` when additional matches were truncated |
 | `pagination` | `object` or `null` | No | Pagination details for a paginated response |
-| `pagination.limit` | `number` | Yes (when `pagination` is an object) | Number of results in this page |
+| `pagination.limit` | `number` | Yes (when `pagination` is an object) | Equal to the number of entries in `resources` |
 | `pagination.cursor` | `string` or `null` | Yes (when `pagination` is an object) | Cursor for the next page, or `null` if unavailable |
 
 ### Verify and Settlement Response Sidechannel
