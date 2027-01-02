@@ -9,7 +9,7 @@ This specification defines two binding modes:
 - **Mode 1 (`receipt_first_eip3009_nonce`) — Normative & Conformance-Frozen:** For EIP-3009 (`transferWithAuthorization`) settlements, the verifier signs the clearance receipt first and the payer commits to `receiptDigest` as the EIP-3009 authorization `nonce`. The onchain `AuthorizationUsed(authorizer, nonce)` event then permanently binds the settlement to a receipt that existed prior to signing.
 - **Mode 2 (Non-EIP-3009 / Smart-Account & Nonce-First Bindings) — Informative / Follow-Up:** Reserved for settlement rails without a payer-chosen 32-byte `nonce` (for example, ERC-7579 / smart-account hooks verifying an EVM ECDSA/EIP-712 clearance attestation prior to ordinary ERC-20 `transfer`). Mode 2 conformance vectors are follow-up work.
 
-All 139 conformance vectors pinned by this specification cover **Mode 1** only.
+All 142 conformance vectors pinned by this specification cover **Mode 1** only.
 
 ---
 
@@ -141,7 +141,7 @@ A Mode 1 receipt MUST contain all of the following non-empty fields:
 - `version`: MUST equal `"1"`.
 - `mode`: MUST equal `"receipt_first_eip3009_nonce"`.
 - `issuer`: MUST be an `https:` WHATWG URL origin (`scheme://host[:port]`, no path, query, or fragment).
-- `payer`: Payer EVM address matching `authorization.from` (case-insensitive).
+- `payer`: Payer address, compared with `authorization.from` as text (case-insensitive).
 - `resource`: Exact requested resource URL (`requestedUrl`).
 - `termsHash`: `"0x"` + 64 lowercase hex characters matching `SHA-256(JCS(accepted))`.
 - `verdict`: MUST equal `"approve"` for settlement binding (`"warn"`, `"deny"`, or unknown values fail with `NOT_APPROVED`).
@@ -151,7 +151,7 @@ A Mode 1 receipt MUST contain all of the following non-empty fields:
   - `payto_network_matches_payment`: the seller's `_x402-payto` record covers `accepted.network` for this address, under the rules in #4524.
   - `payto_record_matches_file`: for `accepted.network`, the address in that record is also in the seller's `/.well-known/x402`.
 
-  Issuers MAY use other names. Verifiers do not judge `checks`. They return it to the buyer together with the result, as they do with `issuer`, and the buyer decides whether a missing name stops the payment.
+  Issuers MAY use other names. Verifiers do not judge `checks`. They do not validate its type either. They return it to the buyer together with the result, as they do with `issuer`, and the buyer decides whether a missing name stops the payment.
 - `intentBinding`: Evidence object `{ "outcome": "...", "policyVersion": "sha256:<64-lowercase-hex>" }`; `outcome` MUST equal `"pass"` and `policyVersion` MUST equal `"sha256:" + lowercase_hex(SHA-256(JCS(policyObject)))`.
 - `payToProof`: Evidence object `{ "outcome": "..." }`; `outcome` MUST be one of `"verified"`, `"absent"`, `"unchecked"`, `"forwarded"`, or `"malformed"`. `"mismatch"` or any unknown outcome fails with `PAYTO_FAILED`. Outcomes are defined in the payout proof proposal (#4524), where a seller lists its payout addresses in a `_x402-payto` DNS TXT record and the quoted `payTo` is compared with it. Buyers MAY independently re-verify `payToProof` via public DNS lookup.
 - `checkedAt`: UNIX timestamp in seconds, as a JSON number with no fractional part, when the check was executed.
@@ -185,7 +185,7 @@ The EIP-3009 `authorization` object MUST provide non-null, non-empty `from`, `to
 - Before settlement there is no `settledAt`, and its absence is not `MISSING_FIELD`; the verifier uses its current time, as described below. An implementation MAY provide a separate pre-settlement entry point that takes no `settledAt` and applies the pre-settlement rule to the current time; otherwise the caller supplies that time as `settledAt` in the way described under "Time before and after settlement".
 - A `settledAt` of positive or negative infinity after settlement, or a current time of positive or negative infinity before settlement, is a JSON number with no fractional part, so it passes the context check (`NaN` has no such property and is `MISSING_FIELD`; a `NaN` `checkedAt` or `expiry` in the receipt is not covered by this rule and fails with `NOT_CANONICAL`); after settlement it fails the window comparison with `OUTSIDE_RECEIPT_WINDOW`, because positive infinity is after `receipt.expiry` and negative infinity is before `receipt.checkedAt`, while before settlement only the upper bound applies, so a current time of positive infinity is after `receipt.expiry` and fails with `OUTSIDE_RECEIPT_WINDOW`, and a current time of negative infinity is not after `receipt.expiry` and does not fail that comparison.
 
-In the comparisons of `nonce`, `from`, `to` and `value` above, each side MUST be a non-empty string or a JSON integer whose absolute value is below 2^53. Any other value, including an array, object, boolean or fractional number, matches nothing and fails with the result code of that comparison. A JSON number that is non-finite or whose absolute value is 2^53 or more therefore matches nothing, even when its decimal form equals the other side: `NONCE_NOT_RECEIPT_DIGEST` for `nonce`, `PAYER_MISMATCH` for `from`, and `PAYMENT_NOT_TERMS` for `to` or `value`. The same kind of number in `authorization.validBefore` fails with `AUTHORIZATION_OUTLIVES_RECEIPT`. A parser that reads JSON numbers as IEEE 754 doubles cannot keep such a value exact, so `9007199254740993` could otherwise equal `"9007199254740992"`. Amounts of 2^53 or more MUST be strings; strings are not subject to this limit. On the receipt and accepted-terms side such a number has already failed with `NOT_CANONICAL`. In `authorization` it is not `NOT_CANONICAL`, and it fails only at its own check's place in the table.
+In the comparisons of `nonce`, `from`, `to` and `value` above, each side MUST be a non-empty string or a JSON integer whose absolute value is below 2^53. Any other value, including an array, object, boolean or fractional number, matches nothing and fails with the result code of that comparison. A JSON number that is non-finite or whose absolute value is 2^53 or more therefore matches nothing, even when its decimal form equals the other side: `NONCE_NOT_RECEIPT_DIGEST` for `nonce`, `PAYER_MISMATCH` for `from`, and `PAYMENT_NOT_TERMS` for `to` or `value`. The same kind of number in `authorization.validBefore` fails with `AUTHORIZATION_OUTLIVES_RECEIPT`. A parser that reads JSON numbers as IEEE 754 doubles cannot keep such a value exact, so `9007199254740993` could otherwise equal `"9007199254740992"`. Amounts of 2^53 or more MUST be strings; strings are not subject to this limit. On the receipt and accepted-terms side such a number has already failed with `NOT_CANONICAL`. In `authorization` it is not `NOT_CANONICAL`, and it fails only at its own check's place in the table. Verifiers do not check that these values are well-formed addresses or amounts.
 
 **Time before and after settlement.** Before settlement, whether the buyer is checking before it signs or another party (such as a resource server or facilitator) is checking a signed authorization, the verifier runs every check in the order of the result code table, using its current time in place of `settledAt`. At that stage the lower bound is not applied to the current time: the current time and `receipt.checkedAt` MUST each be no later than `receipt.expiry` (`OUTSIDE_RECEIPT_WINDOW`).
 
@@ -272,14 +272,14 @@ Checks run in the order of this table, and the first failure is the result.
 
 ## Conformance Test Suite
 
-The Mode 1 normative specification is backed by a **139-case**, zero-network, cross-language conformance suite (119 core vectors in `vectors.json` + 16 buyer-allowlist vectors in `buyer_list.json` + 4 policy-fetch vectors in `policy_fetch.json`), verified identically by independent Python (`check.py`) and Node.js (`check.mjs`) implementations:
+The Mode 1 normative specification is backed by a **142-case**, zero-network, cross-language conformance suite (122 core vectors in `vectors.json` + 16 buyer-allowlist vectors in `buyer_list.json` + 4 policy-fetch vectors in `policy_fetch.json`), verified identically by independent Python (`check.py`) and Node.js (`check.mjs`) implementations:
 
-- **Pinned commit:** [`4d8bbe2f0a7a1b319590357c3cd38b5aba8d1118`](https://github.com/babyblueviper1/invinoveritas/tree/4d8bbe2f0a7a1b319590357c3cd38b5aba8d1118/examples/payment-receipt/receipt-first)
+- **Pinned commit:** [`b9becd1302668d1290c3d54a477c37770fbd71a8`](https://github.com/babyblueviper1/invinoveritas/tree/b9becd1302668d1290c3d54a477c37770fbd71a8/examples/payment-receipt/receipt-first)
 - **SHA-256 digests:**
-  - `vectors.json` (119 cases): `43658c10c051fcabc616ac3c23296003ebcba00d971416678dfd8330bf8594a3`
+  - `vectors.json` (122 cases): `16bf776a103c609178c92b698939ba267599ac1fb99ff1bb85f29698c53ef7a7`
   - `buyer_list.json` (16 cases): `198a84c57a786e755837ee365e8b31e58e6b5ea294cd0dc1063e01ecedb40c79`
   - `policy_fetch.json` (4 cases): `48b65caf5572137b7f1fe7314616bc157775c69269659217cc9c2205c8d2bc45`
-- **Scope:** All 139 vectors cover **Mode 1** (`receipt_first_eip3009_nonce`). Mode 2 conformance vectors are follow-up work.
+- **Scope:** All 142 vectors cover **Mode 1** (`receipt_first_eip3009_nonce`). Mode 2 conformance vectors are follow-up work.
 - **Reference SDK:** [`TyFuGotchu/valid8tion-x402`](https://github.com/TyFuGotchu/valid8tion-x402) (MIT).
 
 ---
