@@ -96,8 +96,8 @@ func (f *ExactEvmScheme) Verify(
 	requirements types.PaymentRequirements,
 	fctx *x402.FacilitatorContext,
 ) (*x402.VerifyResponse, error) {
-	if msg := validateExactEvmPayload(payload.Payload); msg != "" {
-		return nil, x402.NewVerifyError(ErrInvalidPayload, exactEvmPayloadPayer(payload.Payload), msg)
+	if msg := evm.ValidateExactEvmPayload(payload.Payload); msg != "" {
+		return nil, x402.NewVerifyError(ErrInvalidPayload, evm.ExactEvmPayloadPayer(payload.Payload), msg)
 	}
 
 	isPermit2 := evm.IsPermit2Payload(payload.Payload)
@@ -124,9 +124,9 @@ func (f *ExactEvmScheme) Settle(
 	requirements types.PaymentRequirements,
 	fctx *x402.FacilitatorContext,
 ) (*x402.SettleResponse, error) {
-	if msg := validateExactEvmPayload(payload.Payload); msg != "" {
+	if msg := evm.ValidateExactEvmPayload(payload.Payload); msg != "" {
 		network := x402.Network(payload.Accepted.Network)
-		return nil, x402.NewSettleError(ErrInvalidPayload, exactEvmPayloadPayer(payload.Payload), network, "", msg)
+		return nil, x402.NewSettleError(ErrInvalidPayload, evm.ExactEvmPayloadPayer(payload.Payload), network, "", msg)
 	}
 
 	isPermit2 := evm.IsPermit2Payload(payload.Payload)

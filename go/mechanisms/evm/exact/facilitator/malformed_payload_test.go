@@ -53,6 +53,7 @@ func TestMalformedExactEvmPayload(t *testing.T) {
 		{"nonce not string", []string{"authorization", "nonce"}, 123},
 		{"nonce not hex", []string{"authorization", "nonce"}, "zz"},
 		{"nonce not 32 bytes", []string{"authorization", "nonce"}, "0x0001"},
+		{"signature not string", []string{"signature"}, 123},
 	}
 
 	permit2Cases := []malformedCase{
@@ -70,6 +71,7 @@ func TestMalformedExactEvmPayload(t *testing.T) {
 		{"amount negative", []string{"permit2Authorization", "permitted", "amount"}, "-1"},
 		{"amount json number", []string{"permit2Authorization", "permitted", "amount"}, float64(100000)},
 		{"validAfter list", []string{"permit2Authorization", "witness", "validAfter"}, []interface{}{}},
+		{"signature not string", []string{"signature"}, 123},
 	}
 
 	t.Run("eip3009", func(t *testing.T) {
