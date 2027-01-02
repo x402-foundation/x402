@@ -86,6 +86,9 @@ func (f *ExactEvmSchemeV1) Verify(
 	requirements types.PaymentRequirementsV1,
 	fctx *x402.FacilitatorContext,
 ) (*x402.VerifyResponse, error) {
+	if msg := evm.ValidateEIP3009Payload(payload.Payload); msg != "" {
+		return nil, x402.NewVerifyError(ErrInvalidPayload, evm.ExactEvmPayloadPayer(payload.Payload), msg)
+	}
 	return f.verify(ctx, payload, requirements, fctx, true)
 }
 
@@ -266,6 +269,10 @@ func (f *ExactEvmSchemeV1) Settle(
 	fctx *x402.FacilitatorContext,
 ) (*x402.SettleResponse, error) {
 	network := x402.Network(payload.Network)
+
+	if msg := evm.ValidateEIP3009Payload(payload.Payload); msg != "" {
+		return nil, x402.NewSettleError(ErrInvalidPayload, evm.ExactEvmPayloadPayer(payload.Payload), network, "", msg)
+	}
 
 	// First verify the payment
 	verifyResp, err := f.verify(ctx, payload, requirements, fctx, f.config.SimulateInSettle)
