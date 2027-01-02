@@ -2,7 +2,13 @@ import type { PaymentRequirements } from "@x402/core/types";
 import { feeAmountFromBps, resolveAuthCaptureDeployment } from "./constants";
 import { computePaymentInfoHash } from "./nonce";
 import { signCapture, signCharge, signRefund, signVoid } from "./authorizerSigner";
-import { defaultSubmittedFee, type NormalizedAuthCaptureExtra, type SubmittedFee } from "./extra";
+import * as Errors from "./errors";
+import {
+  defaultSubmittedFee,
+  validateSubmittedFee,
+  type NormalizedAuthCaptureExtra,
+  type SubmittedFee,
+} from "./extra";
 import { reconstructPaymentInfo, unpackForSettle } from "./utils";
 import type {
   AuthCaptureCollectPayload,
@@ -90,9 +96,10 @@ function captureFieldsFromFee(
  * @param params.amount - Atomic capture amount.
  * @param params.capturable - Expected capturable balance before capture.
  * @param params.refundable - Expected refundable balance before capture.
- * @param params.feeBps - Optional submitted fee basis points (v1.0).
- * @param params.feeAmount - Optional submitted absolute fee (v1.1).
- * @param params.feeReceiver - Optional fee recipient address.
+ * @param params.feeBps - Optional fee in basis points, converted to `feeAmount` on v1.1. Defaults
+ *   to the route's `minFeeBps`.
+ * @param params.feeAmount - Optional absolute fee (v1.1 only); takes precedence over `feeBps`.
+ * @param params.feeReceiver - Optional fee recipient address. Defaults to the route's `feeRecipient`.
  * @param params.voidRemainder - When true, sign a void digest for the remaining hold.
  * @param params.voidOnPartialCapture - When true and amount is below capturable, sign void.
  * @returns Signed capture fields for wire payloads or enrichment.
@@ -113,23 +120,32 @@ export async function buildCaptureFields(params: {
   /** Sync enrichment: attach void sig when amount is below capturable. */
   voidOnPartialCapture?: boolean;
 }): Promise<CaptureFields> {
-  const defaultFee = defaultSubmittedFee(params.extra, params.amount);
-  const fee: SubmittedFee =
-    params.feeBps !== undefined && params.feeReceiver !== undefined
-      ? params.extra.deployment.version === "v1.0"
-        ? { version: "v1.0", feeBps: params.feeBps, feeReceiver: params.feeReceiver }
-        : {
-            version: "v1.1",
-            feeAmount:
-              params.feeAmount ??
-              (defaultFee.version === "v1.1"
-                ? defaultFee.feeAmount
-                : feeAmountFromBps(BigInt(params.amount), params.feeBps).toString()),
-            feeReceiver: params.feeReceiver,
-          }
-      : params.feeAmount !== undefined && params.feeReceiver !== undefined
-        ? { version: "v1.1", feeAmount: params.feeAmount, feeReceiver: params.feeReceiver }
-        : defaultFee;
+  const feeReceiver = params.feeReceiver ?? params.extra.feeRecipient;
+  const feeBps = params.feeBps ?? params.extra.minFeeBps;
+  const isV1_0 = params.extra.deployment.version === "v1.0";
+  if (isV1_0 && params.feeAmount !== undefined) {
+    throw new Error(
+      `${Errors.ErrInvalidPayloadFormat}: a v1.0 deployment takes feeBps, not feeAmount`,
+    );
+  }
+  // Checked as requested, before feeBps is converted, so a fee that cannot settle is never signed.
+  const invalidFee = validateSubmittedFee(
+    params.extra,
+    params.amount,
+    params.feeAmount !== undefined
+      ? { version: "v1.1", feeAmount: params.feeAmount, feeReceiver }
+      : { version: "v1.0", feeBps, feeReceiver },
+  );
+  if (invalidFee) {
+    throw new Error(`${invalidFee}: the route does not allow the requested capture fee`);
+  }
+  const fee: SubmittedFee = isV1_0
+    ? { version: "v1.0", feeBps, feeReceiver }
+    : {
+        version: "v1.1",
+        feeAmount: params.feeAmount ?? feeAmountFromBps(BigInt(params.amount), feeBps).toString(),
+        feeReceiver,
+      };
 
   const fields = {
     amount: params.amount,
@@ -241,9 +257,10 @@ export async function buildCaptureEnrichment(params: {
  * @param params.signer - Authorizer signer for capture digests; omit when delegated.
  * @param params.chainId - EVM chain id for hashing and signing.
  * @param params.amount - Atomic capture amount.
- * @param params.feeBps - Optional submitted fee basis points (v1.0).
- * @param params.feeAmount - Optional submitted absolute fee (v1.1).
- * @param params.feeReceiver - Optional fee recipient address.
+ * @param params.feeBps - Optional fee in basis points, converted to `feeAmount` on v1.1. Defaults
+ *   to the route's `minFeeBps`.
+ * @param params.feeAmount - Optional absolute fee (v1.1 only); takes precedence over `feeBps`.
+ * @param params.feeReceiver - Optional fee recipient address. Defaults to the route's `feeRecipient`.
  * @param params.voidRemainder - When true, void the remaining hold after capture.
  * @returns Capture payload ready for facilitator `/settle`.
  */

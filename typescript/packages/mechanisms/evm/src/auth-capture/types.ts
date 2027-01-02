@@ -221,8 +221,11 @@ export type AuthCaptureFacilitatorConfig = {
 };
 
 export type CaptureOptions = {
+  /** Defaults to the route's `feeRecipient`. */
   feeReceiver?: `0x${string}`;
+  /** Fee in basis points, converted to `feeAmount` on v1.1. Defaults to the route's `minFeeBps`. */
   feeBps?: number;
+  /** Absolute fee in atomic units (v1.1 only). Takes precedence over `feeBps`. */
   feeAmount?: string;
 } & ({ amount?: string; voidRemainder?: false } | { amount: string; voidRemainder: true });
 

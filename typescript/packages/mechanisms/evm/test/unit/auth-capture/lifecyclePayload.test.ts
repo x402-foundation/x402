@@ -1,9 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
+import { zeroAddress } from "viem";
 import {
   AUTH_CAPTURE_ESCROW_V1_0_ADDRESS,
   CAPTURE_TYPES_V1_0,
+  CAPTURE_TYPES_V1_1,
   EIP3009_TOKEN_COLLECTOR_ADDRESS,
 } from "../../../src/auth-capture/constants";
+import * as Errors from "../../../src/auth-capture/errors";
 import { parseAuthCaptureExtra } from "../../../src/auth-capture/extra";
 import {
   buildCaptureEnrichment,
@@ -94,61 +97,88 @@ describe("buildCaptureFields", () => {
     expect(full.voidAuthorizerSignature).toBeUndefined();
   });
 
-  it("uses v1.0 feeBps wire when deployment is pinned to v1.0", async () => {
-    const signer = mockSigner();
-    const extra = normalizedExtra({ authCaptureEscrow: AUTH_CAPTURE_ESCROW_V1_0_ADDRESS });
-    const fields = await buildCaptureFields({
-      signer,
-      chainId: CHAIN_ID,
-      extra,
-      paymentInfoHash: "0x" + "bb".repeat(32),
-      amount: "1000000",
-      capturable: "1000000",
-      refundable: "0",
-      feeBps: 50,
-      feeReceiver: extra.feeRecipient,
-    });
-    expect(fields.feeBps).toBe(50);
-    expect(fields.feeAmount).toBeUndefined();
-    expect(signer.signTypedData).toHaveBeenCalledWith(
-      expect.objectContaining({ types: CAPTURE_TYPES_V1_0, primaryType: "Capture" }),
-    );
+  it.each([
+    ["feeBps on v1.0", AUTH_CAPTURE_ESCROW_V1_0_ADDRESS, { feeBps: 150 }, { feeBps: 150 }],
+    ["feeBps on v1.1", undefined, { feeBps: 150 }, { feeAmount: "15000" }],
+    ["feeAmount on v1.1", undefined, { feeAmount: "12345" }, { feeAmount: "12345" }],
+    ["both on v1.1", undefined, { feeBps: 150, feeAmount: "12345" }, { feeAmount: "12345" }],
+    ["no fee", undefined, {}, { feeAmount: "10000" }],
+  ])("signs the requested fee and receiver: %s", async (_, authCaptureEscrow, fee, expected) => {
+    const extra = normalizedExtra({ authCaptureEscrow });
+
+    for (const feeReceiver of [undefined, extra.feeRecipient]) {
+      const signer = mockSigner();
+      const fields = await buildCaptureFields({
+        signer,
+        chainId: CHAIN_ID,
+        extra,
+        paymentInfoHash: "0x" + "dd".repeat(32),
+        amount: "1000000",
+        capturable: "1000000",
+        refundable: "0",
+        ...fee,
+        feeReceiver,
+      });
+      const { feeBps, feeAmount, feeReceiver: receiver } = fields;
+      expect({ feeBps, feeAmount, receiver }).toEqual({
+        ...expected,
+        receiver: extra.feeRecipient,
+      });
+      const { message, types } = signer.signTypedData.mock.calls[0][0];
+      expect(types).toBe(authCaptureEscrow ? CAPTURE_TYPES_V1_0 : CAPTURE_TYPES_V1_1);
+      expect(message.feeBps).toBe(feeBps);
+      expect(message.feeAmount?.toString()).toBe(feeAmount);
+      expect(message.feeReceiver).toBe(receiver);
+    }
   });
 
-  it("derives v1.1 feeAmount from feeBps when feeAmount is omitted", async () => {
+  it("signs a feeReceiver passed on its own when the route leaves it open", async () => {
     const signer = mockSigner();
-    const extra = normalizedExtra();
+    const feeReceiver = "0x5555555555555555555555555555555555555555";
     const fields = await buildCaptureFields({
       signer,
       chainId: CHAIN_ID,
-      extra,
-      paymentInfoHash: "0x" + "ff".repeat(32),
+      extra: normalizedExtra({ feeRecipient: zeroAddress, minFeeBps: 0, maxFeeBps: 0 }),
+      paymentInfoHash: "0x" + "dd".repeat(32),
       amount: "1000000",
       capturable: "1000000",
       refundable: "0",
-      feeBps: 100,
-      feeReceiver: extra.feeRecipient,
+      feeReceiver,
     });
-    expect(fields.feeAmount).toBe("10000");
-    expect(fields.feeBps).toBeUndefined();
+    expect(fields).toMatchObject({ feeAmount: "0", feeReceiver });
+    expect(signer.signTypedData.mock.calls[0][0].message.feeReceiver).toBe(feeReceiver);
   });
 
-  it("honors explicit v1.1 feeAmount override", async () => {
+  const v1_0 = AUTH_CAPTURE_ESCROW_V1_0_ADDRESS;
+  it.each([
+    ["fractional feeBps on v1.1", undefined, { feeBps: 150.5 }, Errors.ErrFeeBpsOutOfRange],
+    ["NaN feeBps on v1.1", undefined, { feeBps: NaN }, Errors.ErrFeeBpsOutOfRange],
+    ["fractional feeBps on v1.0", v1_0, { feeBps: 150.5 }, Errors.ErrFeeBpsOutOfRange],
+    ["feeBps below the minimum", undefined, { feeBps: 50 }, Errors.ErrFeeBpsOutOfRange],
+    ["feeBps above the maximum", v1_0, { feeBps: 201 }, Errors.ErrFeeBpsOutOfRange],
+    ["feeAmount above the maximum", undefined, { feeAmount: "20001" }, Errors.ErrFeeBpsOutOfRange],
+    [
+      "a feeReceiver other than the route's",
+      undefined,
+      { feeReceiver: "0x5555555555555555555555555555555555555555" as const },
+      Errors.ErrInvalidFeeReceiver,
+    ],
+    ["feeAmount on v1.0", v1_0, { feeAmount: "12345" }, Errors.ErrInvalidPayloadFormat],
+  ])("rejects before signing: %s", async (_, authCaptureEscrow, fee, reason) => {
     const signer = mockSigner();
-    const extra = normalizedExtra();
-    const fields = await buildCaptureFields({
-      signer,
-      chainId: CHAIN_ID,
-      extra,
-      paymentInfoHash: "0x" + "cc".repeat(32),
-      amount: "1000000",
-      capturable: "1000000",
-      refundable: "0",
-      feeAmount: "12345",
-      feeReceiver: extra.feeRecipient,
-    });
-    expect(fields.feeAmount).toBe("12345");
-    expect(fields.feeBps).toBeUndefined();
+    await expect(
+      buildCaptureFields({
+        signer,
+        chainId: CHAIN_ID,
+        extra: normalizedExtra({ authCaptureEscrow }),
+        paymentInfoHash: "0x" + "dd".repeat(32),
+        amount: "1000000",
+        capturable: "1000000",
+        refundable: "0",
+        ...fee,
+      }),
+    ).rejects.toThrow(`${reason}: `);
+    expect(signer.signTypedData).not.toHaveBeenCalled();
   });
 });
 
