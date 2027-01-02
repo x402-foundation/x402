@@ -1012,7 +1012,7 @@ class TestRegisterExtension:
 
 
 class TestExtensionEnrichmentLifecycle:
-    """Enrichment runs inside the creation flow, before the after hooks (#4814)."""
+    """Enrichment runs inside the creation flow, before the after hooks."""
 
     class _EnrichExt:
         key = "test-ext"
@@ -1117,6 +1117,64 @@ class TestExtensionEnrichmentLifecycle:
             failing.create_payment_payload(self._payment_required())
         (failure,) = failures
         assert failure.payment_payload is not None
+
+    @pytest.mark.parametrize("sync", [True, False], ids=["sync", "async"])
+    @pytest.mark.asyncio
+    async def test_failed_chain_leaves_created_payload_unchanged(self, sync):
+        class MutatingExt:
+            key = "test-ext"
+
+            def enrich_payment_payload(self, payload, payment_required):
+                payload.payload["partial"] = True
+                payload.extensions[self.key]["partial"] = True
+                return payload
+
+        class FailingExt:
+            key = "second"
+
+            def enrich_payment_payload(self, payload, payment_required):
+                assert payload.payload["partial"] is True
+                raise RuntimeError("second extension failed")
+
+        failures = []
+        client = x402ClientSync() if sync else x402Client()
+        client.register("eip155:8453", MockSchemeClient("exact"))
+        client.register_extension(MutatingExt())
+        client.register_extension(FailingExt())
+        client.on_payment_creation_failure(lambda ctx: failures.append(ctx))
+        required = self._payment_required()
+
+        with pytest.raises(RuntimeError, match="second extension failed"):
+            if sync:
+                client.create_payment_payload(required)
+            else:
+                await client.create_payment_payload(required)
+
+        (failure,) = failures
+        assert "partial" not in failure.payment_payload.payload
+        assert failure.payment_payload.extensions == {"test-ext": {"declared": True}}
+        assert required.extensions == {"test-ext": {"declared": True}}
+
+    @pytest.mark.asyncio
+    async def test_after_hook_failure_reports_enriched_payload(self):
+        def fail(ctx):
+            raise RuntimeError("after hook failed")
+
+        failures = []
+        client = x402Client()
+        client.register("eip155:8453", MockSchemeClient("exact"))
+        client.register_extension(self._EnrichExt())
+        client.on_after_payment_creation(fail)
+        client.on_payment_creation_failure(lambda ctx: failures.append(ctx))
+
+        with pytest.raises(RuntimeError, match="after hook failed"):
+            await client.create_payment_payload(self._payment_required())
+
+        (failure,) = failures
+        assert failure.payment_payload.extensions["test-ext"] == {
+            "declared": True,
+            "enriched": True,
+        }
 
 
 class TestGetRegisteredSchemes:
