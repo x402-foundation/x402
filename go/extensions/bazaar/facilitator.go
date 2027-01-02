@@ -171,10 +171,14 @@ func ValidateDiscoveryExtensionSpec(extension types.DiscoveryExtension) Validati
 	var errors []string
 
 	if inputType == "http" {
-		if method, ok := raw.Input["method"]; ok {
-			methodStr, _ := method.(string)
-			// Empty string means pre-enrichment (method not yet set); skip validation.
-			if methodStr != "" && !types.IsQueryMethod(methodStr) && !types.IsBodyMethod(methodStr) {
+		// A null or empty method means pre-enrichment (method not yet set); any other
+		// value must be a method name.
+		if method, ok := raw.Input["method"]; ok && method != nil {
+			methodStr, isString := method.(string)
+			if !isString {
+				errors = append(errors, fmt.Sprintf(
+					"info.input.method must be one of DELETE, GET, HEAD, PATCH, POST, PUT, got %v", method))
+			} else if methodStr != "" && !types.IsQueryMethod(methodStr) && !types.IsBodyMethod(methodStr) {
 				errors = append(errors, fmt.Sprintf(
 					"info.input.method must be one of DELETE, GET, HEAD, PATCH, POST, PUT, got %q", methodStr))
 			}

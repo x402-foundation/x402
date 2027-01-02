@@ -384,6 +384,31 @@ func TestValidateDiscoveryExtensionSpec(t *testing.T) {
 		assert.Contains(t, result.Errors[0], `bodyType is required for body method "POST"`)
 	})
 
+	t.Run("should fail for a method that is not a string", func(t *testing.T) {
+		for _, method := range []interface{}{123, []interface{}{"POST"}, map[string]interface{}{}} {
+			ext := bazaar.DiscoveryExtension{
+				Info: bazaar.DiscoveryInfo{
+					Input: map[string]interface{}{"type": "http", "method": method, "bodyType": "json"},
+				},
+				Schema: bazaar.JSONSchema{},
+			}
+			result := bazaar.ValidateDiscoveryExtensionSpec(ext)
+			require.False(t, result.Valid, "method %v", method)
+			assert.Contains(t, result.Errors[0], "info.input.method must be one of")
+		}
+	})
+
+	t.Run("should read a null method as no method", func(t *testing.T) {
+		ext := bazaar.DiscoveryExtension{
+			Info: bazaar.DiscoveryInfo{
+				Input: map[string]interface{}{"type": "http", "method": nil},
+			},
+			Schema: bazaar.JSONSchema{},
+		}
+		result := bazaar.ValidateDiscoveryExtensionSpec(ext)
+		assert.True(t, result.Valid)
+	})
+
 	t.Run("should pass for pre-enrichment body extension (no method)", func(t *testing.T) {
 		ext := bazaar.DiscoveryExtension{
 			Info: bazaar.DiscoveryInfo{
