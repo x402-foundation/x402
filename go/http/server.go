@@ -21,9 +21,10 @@ import (
 
 // Pre-compiled regex patterns to avoid recompilation on every call.
 var (
-	multiSlashRegex = regexp.MustCompile(`/+`)
-	paramRegex      = regexp.MustCompile(`\\\[([^\]]+)\\\]`)
-	colonParamRegex = exttypes.ColonParamRegex
+	multiSlashRegex   = regexp.MustCompile(`/+`)
+	paramRegex        = regexp.MustCompile(`\\\[([^\]]+)\\\]`)
+	colonParamRegex   = exttypes.ColonParamRegex
+	patternRouteRegex = regexp.MustCompile(`\*|\[[^\]]+\]|/:`)
 )
 
 // Wire value for a broadcast settle whose receipt could not be confirmed.
@@ -148,6 +149,9 @@ type CompiledRoute struct {
 	Regex   *regexp.Regexp
 	Config  RouteConfig
 	Pattern string
+	// LiteralPath is the normalized route path, compared against the request path
+	// to give an exact route precedence over patterns that also match it.
+	LiteralPath string
 }
 
 // ============================================================================
@@ -337,10 +341,11 @@ func Wrappedx402HTTPResourceServer(routes RoutesConfig, resourceServer *x402.X40
 	for pattern, config := range normalizedRoutes {
 		verb, path, regex := parseRoutePattern(pattern)
 		server.compiledRoutes = append(server.compiledRoutes, CompiledRoute{
-			Verb:    verb,
-			Regex:   regex,
-			Config:  config,
-			Pattern: path,
+			Verb:        verb,
+			Regex:       regex,
+			Config:      config,
+			Pattern:     path,
+			LiteralPath: normalizePath(path),
 		})
 	}
 
@@ -1239,21 +1244,50 @@ func (s *x402HTTPResourceServer) getRouteConfig(path, method, decodedPath string
 	}
 
 	findMatch := func(candidate string) (*RouteConfig, string) {
-		for _, route := range s.compiledRoutes {
-			if route.Regex.MatchString(candidate) && verbMatches(route.Verb) {
-				config := route.Config // Make a copy
-				return &config, route.Pattern
-			}
+		// A plain route whose text is the request path wins over patterns that also
+		// match it. Routes with a wildcard or parameter keep registration order, so a
+		// request can't pick one by sending its pattern text (e.g. "/reports/*").
+		isExact := func(route *CompiledRoute) bool {
+			return route.LiteralPath == candidate
 		}
-		if upperMethod == http.MethodHead {
-			for _, route := range s.compiledRoutes {
-				if route.Regex.MatchString(candidate) && route.Verb == http.MethodGet {
-					config := route.Config // Make a copy
-					return &config, route.Pattern
+		isPlain := func(route *CompiledRoute) bool {
+			return !patternRouteRegex.MatchString(route.Pattern)
+		}
+		findRoute := func(verbMatches func(verb string) bool) *CompiledRoute {
+			var firstMatch, exactRoute *CompiledRoute
+			for i := range s.compiledRoutes {
+				route := &s.compiledRoutes[i]
+				if !verbMatches(route.Verb) {
+					continue
+				}
+				if !route.Regex.MatchString(candidate) {
+					if exactRoute == nil && isExact(route) {
+						exactRoute = route
+					}
+					continue
+				}
+				if isPlain(route) && isExact(route) {
+					return route
+				}
+				if firstMatch == nil {
+					firstMatch = route
 				}
 			}
+			if firstMatch != nil {
+				return firstMatch
+			}
+			return exactRoute
 		}
-		return nil, ""
+		// An explicit HEAD route, even a wildcard, wins over the GET fallback.
+		matchingRoute := findRoute(verbMatches)
+		if matchingRoute == nil && upperMethod == http.MethodHead {
+			matchingRoute = findRoute(func(verb string) bool { return verb == http.MethodGet })
+		}
+		if matchingRoute == nil {
+			return nil, ""
+		}
+		config := matchingRoute.Config // Make a copy
+		return &config, matchingRoute.Pattern
 	}
 
 	if config, pattern := findMatch(normalizePath(path)); config != nil {

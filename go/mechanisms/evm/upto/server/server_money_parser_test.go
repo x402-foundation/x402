@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"math/big"
+	"reflect"
 	"testing"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
@@ -211,5 +212,91 @@ func TestEnhancePaymentRequirements_UnregisteredToken(t *testing.T) {
 	requirements.Amount = "0.01"
 	if _, err := server.EnhancePaymentRequirements(context.TODO(), requirements, x402.SupportedKind{}, nil); err == nil {
 		t.Error("Expected error for dotted amount on unregistered token")
+	}
+}
+
+func TestEnhancePaymentRequirements_FillsMissingDomainForDefaultAsset(t *testing.T) {
+	server := NewUptoEvmScheme()
+	network := "eip155:84532"
+	asset := evm.DefaultAssets[network][0]
+
+	enhanced, err := server.EnhancePaymentRequirements(
+		context.TODO(),
+		x402.PaymentRequirements{
+			Scheme:  "upto",
+			Network: network,
+			Amount:  "1000",
+			Asset:   asset.Asset,
+			PayTo:   "0x1234567890123456789012345678901234567890",
+			Extra:   map[string]interface{}{"version": "custom"},
+		},
+		x402.SupportedKind{Scheme: "upto", Network: network},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Expected no error, got %v", err)
+	}
+
+	expected := map[string]interface{}{
+		"name":                asset.Name,
+		"version":             "custom",
+		"assetTransferMethod": "permit2",
+	}
+	if !reflect.DeepEqual(enhanced.Extra, expected) {
+		t.Errorf("Expected extra %v, got %v", expected, enhanced.Extra)
+	}
+}
+
+func TestEnhancePaymentRequirements_OmitsDomainForDefaultAssetWithoutEip2612(t *testing.T) {
+	var network string
+	var asset evm.DefaultAssetInfo
+	for n, assets := range evm.DefaultAssets {
+		if assets[0].AssetTransferMethod == evm.AssetTransferMethodPermit2 && !assets[0].SupportsEip2612 {
+			network, asset = n, assets[0]
+			break
+		}
+	}
+	if network == "" {
+		t.Fatal("Expected a default asset without EIP-2612")
+	}
+
+	tests := []struct {
+		name  string
+		price x402.Price
+	}{
+		{"$0.01", "$0.01"},
+		{"asset amount", map[string]interface{}{"amount": "10000", "asset": asset.Asset}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := NewUptoEvmScheme()
+			price, err := server.ParsePrice(tt.price, x402.Network(network))
+			if err != nil {
+				t.Fatalf("Expected no error, got %v", err)
+			}
+
+			enhanced, err := server.EnhancePaymentRequirements(
+				context.TODO(),
+				x402.PaymentRequirements{
+					Scheme:  "upto",
+					Network: network,
+					Amount:  price.Amount,
+					Asset:   price.Asset,
+					PayTo:   "0x1234567890123456789012345678901234567890",
+					Extra:   price.Extra,
+				},
+				x402.SupportedKind{Scheme: "upto", Network: network},
+				nil,
+			)
+			if err != nil {
+				t.Fatalf("Expected no error, got %v", err)
+			}
+
+			expected := map[string]interface{}{"assetTransferMethod": "permit2"}
+			if !reflect.DeepEqual(enhanced.Extra, expected) {
+				t.Errorf("Expected extra %v, got %v", expected, enhanced.Extra)
+			}
+		})
 	}
 }

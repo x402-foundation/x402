@@ -650,9 +650,10 @@ routes := x402http.RoutesConfig{
 ### Server-Side Hooks
 
 ```go
-server.OnBeforeVerify(func(ctx VerifyContext) (*BeforeHookResult, error) {
-    // Custom validation before verification
-    log.Printf("Verifying payment from %s", ctx.Payload.Payer)
+server.OnAfterVerify(func(ctx VerifyResultContext) (*AfterVerifyResult, error) {
+    // The payer is reported by the facilitator's verify response. It can be empty
+    // in flows that skip verification before the handler, such as upfront and escrow.
+    log.Printf("Verified payment from %s", ctx.Result.Payer)
     return nil, nil
 })
 
@@ -690,10 +691,12 @@ server.OnAfterVerify(func(ctx VerifyResultContext) (*AfterVerifyResult, error) {
 
 **Access Control:**
 ```go
-server.OnBeforeSettle(func(ctx SettleContext) (*BeforeHookResult, error) {
-    if isBlacklisted(ctx.Payload.Payer) {
-        return &BeforeHookResult{
-            Abort: true,
+server.OnAfterVerify(func(ctx VerifyResultContext) (*AfterVerifyResult, error) {
+    // Result.Payer can be empty in flows that skip verification before the handler,
+    // such as upfront and escrow, so this check does not cover them.
+    if isBlacklisted(ctx.Result.Payer) {
+        return &AfterVerifyResult{
+            Abort:  true,
             Reason: "Payer not allowed",
         }, nil
     }

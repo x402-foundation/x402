@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1562,6 +1563,162 @@ func TestHeadRouteMatching(t *testing.T) {
 
 		if server.RequiresPayment(HTTPRequestContext{Path: "/api/premium", Method: "HEAD"}) {
 			t.Error("did not expect HEAD to match a POST-only route")
+		}
+	})
+}
+
+func TestExactRoutePrecedence(t *testing.T) {
+	// Route registration order comes from a map, so the compiled routes are
+	// sorted and every lookup runs against both that order and its reverse.
+	probe := func(t *testing.T, routes RoutesConfig) func(path, method string) string {
+		t.Helper()
+		server := Newx402HTTPResourceServer(routes)
+		reversed := Newx402HTTPResourceServer(routes)
+		for _, s := range []*x402HTTPResourceServer{server, reversed} {
+			slices.SortFunc(s.compiledRoutes, func(a, b CompiledRoute) int {
+				return strings.Compare(a.Pattern, b.Pattern)
+			})
+		}
+		slices.Reverse(reversed.compiledRoutes)
+		return func(path, method string) string {
+			t.Helper()
+			config, _ := server.getRouteConfig(path, method, "")
+			reversedConfig, _ := reversed.getRouteConfig(path, method, "")
+			if (config == nil) != (reversedConfig == nil) || (config != nil && config.Description != reversedConfig.Description) {
+				t.Fatalf("%s %s resolved differently by registration order: %#v vs %#v", method, path, config, reversedConfig)
+			}
+			if config == nil {
+				return ""
+			}
+			return config.Description
+		}
+	}
+	route := func(description string) RouteConfig {
+		return RouteConfig{Accepts: PaymentOptions{}, Description: description}
+	}
+
+	// Literal colons in resource paths compile to [^/]+ wildcards, so a variant
+	// route like "...:batch" also matches every sibling path sharing its prefix.
+	// The exact registered route for the sibling must win regardless of
+	// registration order, because the route table is a config object and order
+	// is not a meaningful priority signal to sellers.
+	t.Run("exact sibling route beats a colon-compiled wildcard regardless of registration order", func(t *testing.T) {
+		match := probe(t, RoutesConfig{
+			"POST /v1/m/openai~gpt-4.1:batch": route("batch route"),
+			"POST /v1/m/openai~gpt-4.1-nano":  route("nano route"),
+		})
+
+		if got := match("/v1/m/openai~gpt-4.1-nano", "POST"); got != "nano route" {
+			t.Errorf("expected nano route, got %q", got)
+		}
+		if got := match("/v1/m/openai~gpt-4.1:batch", "POST"); got != "batch route" {
+			t.Errorf("expected batch route, got %q", got)
+		}
+	})
+
+	t.Run("disambiguates sibling variant suffixes (:tee vs :batch) in both directions", func(t *testing.T) {
+		match := probe(t, RoutesConfig{
+			"POST /v1/m/deepseek~deepseek-v4.1-flash-1214:tee":   route("tee route"),
+			"POST /v1/m/deepseek~deepseek-v4.1-flash-1214:batch": route("batch route"),
+		})
+
+		if got := match("/v1/m/deepseek~deepseek-v4.1-flash-1214:tee", "POST"); got != "tee route" {
+			t.Errorf("expected tee route, got %q", got)
+		}
+		if got := match("/v1/m/deepseek~deepseek-v4.1-flash-1214:batch", "POST"); got != "batch route" {
+			t.Errorf("expected batch route, got %q", got)
+		}
+	})
+
+	t.Run("specific exact route beats an explicit catch-all wildcard, catch-all still catches the rest", func(t *testing.T) {
+		match := probe(t, RoutesConfig{
+			"GET /api/*":     route("catch-all route"),
+			"GET /api/users": route("users route"),
+		})
+
+		if got := match("/api/users", "GET"); got != "users route" {
+			t.Errorf("expected users route, got %q", got)
+		}
+		if got := match("/api/other", "GET"); got != "catch-all route" {
+			t.Errorf("expected catch-all route, got %q", got)
+		}
+	})
+
+	t.Run("intentional :param routes still match dynamic segment values", func(t *testing.T) {
+		match := probe(t, RoutesConfig{"GET /api/users/:id": route("user by id")})
+
+		if got := match("/api/users/123", "GET"); got != "user by id" {
+			t.Errorf("expected user by id, got %q", got)
+		}
+		if got := match("/api/users/abc", "GET"); got != "user by id" {
+			t.Errorf("expected user by id, got %q", got)
+		}
+		if got := match("/api/users", "GET"); got != "" {
+			t.Errorf("expected no match, got %q", got)
+		}
+	})
+
+	t.Run("exact route beats its own trailing-wildcard extension", func(t *testing.T) {
+		match := probe(t, RoutesConfig{
+			"GET /a/b":   route("exact route"),
+			"GET /a/b/*": route("wildcard route"),
+		})
+
+		if got := match("/a/b", "GET"); got != "exact route" {
+			t.Errorf("expected exact route, got %q", got)
+		}
+		if got := match("/a/b/c", "GET"); got != "wildcard route" {
+			t.Errorf("expected wildcard route, got %q", got)
+		}
+	})
+
+	t.Run("doesn't let a request pick a pattern route by sending its pattern text", func(t *testing.T) {
+		// Registration order decides between pattern routes, so the compiled
+		// routes are arranged to put the first pattern ahead of the second.
+		for _, pair := range [][2]string{
+			{"/reports/:id", "/reports/*"},
+			{"/reports/*", "/reports/:id"},
+			{"/reports/*", "/reports/[id]"},
+		} {
+			server := Newx402HTTPResourceServer(RoutesConfig{
+				"GET " + pair[0]: route("first route"),
+				"GET " + pair[1]: route("second route"),
+			})
+			if server.compiledRoutes[0].Pattern != pair[0] {
+				slices.Reverse(server.compiledRoutes)
+			}
+
+			config, _ := server.getRouteConfig(pair[1], "GET", "")
+			if config == nil || config.Description != "first route" {
+				t.Errorf("request %q: expected first route, got %#v", pair[1], config)
+			}
+		}
+	})
+
+	t.Run("does not match paths nobody registered", func(t *testing.T) {
+		match := probe(t, RoutesConfig{"POST /v1/m/openai~gpt-4.1:batch": route("batch")})
+
+		if got := match("/v1/m/openai~gpt-4.2-nano", "POST"); got != "" {
+			t.Errorf("expected no match, got %q", got)
+		}
+	})
+
+	t.Run("prefers an explicit HEAD wildcard over the GET exact-literal fallback", func(t *testing.T) {
+		match := probe(t, RoutesConfig{
+			"GET /api/premium": route("GET route"),
+			"HEAD /api/*":      route("HEAD wildcard route"),
+		})
+
+		if got := match("/api/premium", "HEAD"); got != "HEAD wildcard route" {
+			t.Errorf("expected HEAD wildcard route, got %q", got)
+		}
+	})
+
+	t.Run("route registered with a trailing slash still matches its normalized path", func(t *testing.T) {
+		match := probe(t, RoutesConfig{"GET /api/premium/": route("premium route")})
+
+		if got := match("/api/premium", "GET"); got != "premium route" {
+			t.Errorf("expected premium route, got %q", got)
 		}
 	})
 }

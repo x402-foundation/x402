@@ -194,15 +194,7 @@ func (s *ExactEvmScheme) defaultMoneyConversion(amount string, network x402.Netw
 		return x402.AssetAmount{}, err
 	}
 
-	extra := map[string]interface{}{}
-	includeEip712Domain := assetInfo.AssetTransferMethod == "" || assetInfo.SupportsEip2612
-	if includeEip712Domain {
-		extra["name"] = assetInfo.Name
-		extra["version"] = assetInfo.Version
-	}
-	if assetInfo.AssetTransferMethod != "" {
-		extra["assetTransferMethod"] = string(assetInfo.AssetTransferMethod)
-	}
+	extra := evm.DefaultAssetExtra(assetInfo)
 
 	return x402.AssetAmount{
 		Asset:  assetInfo.Asset,
@@ -248,13 +240,17 @@ func (s *ExactEvmScheme) EnhancePaymentRequirements(
 		requirements.Extra = make(map[string]interface{})
 	}
 
-	// EIP-3009 tokens always need name/version; permit2 tokens only if they support EIP-2612
-	if defaultAsset != nil && (defaultAsset.AssetTransferMethod == "" || defaultAsset.SupportsEip2612) {
-		if _, ok := requirements.Extra["name"]; !ok {
-			requirements.Extra["name"] = defaultAsset.Name
-		}
-		if _, ok := requirements.Extra["version"]; !ok {
-			requirements.Extra["version"] = defaultAsset.Version
+	if defaultAsset != nil {
+		domain := evm.DefaultAssetExtra(defaultAsset)
+		for _, key := range []string{"name", "version"} {
+			value, present := domain[key]
+			if !present {
+				continue
+			}
+			if _, exists := requirements.Extra[key]; exists {
+				continue
+			}
+			requirements.Extra[key] = value
 		}
 	}
 

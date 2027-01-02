@@ -262,6 +262,24 @@ func FindDefaultAsset(asset string, network string) *DefaultAssetInfo {
 	return nil
 }
 
+// DefaultAssetExtra returns the extra fields a client needs to pay with a known default asset.
+//
+// EIP-3009 tokens always need name/version for their transferWithAuthorization domain.
+// Permit2 tokens only need them if the token supports EIP-2612 (for gasless permit signing).
+// Omitting name/version for permit2 tokens signals the client to skip EIP-2612 and use
+// ERC-20 approval gas sponsoring instead.
+func DefaultAssetExtra(assetInfo *DefaultAssetInfo) map[string]interface{} {
+	extra := map[string]interface{}{}
+	if assetInfo.AssetTransferMethod == "" || assetInfo.SupportsEip2612 {
+		extra["name"] = assetInfo.Name
+		extra["version"] = assetInfo.Version
+	}
+	if assetInfo.AssetTransferMethod != "" {
+		extra["assetTransferMethod"] = string(assetInfo.AssetTransferMethod)
+	}
+	return extra
+}
+
 func defaultAssetToAssetInfo(info *DefaultAssetInfo) *AssetInfo {
 	return &AssetInfo{
 		Address:             info.Asset,

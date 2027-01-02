@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -175,4 +176,86 @@ func TestEnhancePaymentRequirementsRejectsDottedAmountForUnregisteredToken(t *te
 
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "not a registered asset")
+}
+
+func TestParsePriceDefaultAssetExtra(t *testing.T) {
+	server := NewExactEvmScheme()
+	usdcNetwork := "eip155:8453"
+	usdc := evm.DefaultAssets[usdcNetwork][0]
+	permit2Network := "eip155:743111"
+	permit2 := evm.DefaultAssets[permit2Network][0]
+	permit2612Network := "eip155:4326"
+	permit2612 := evm.DefaultAssets[permit2612Network][0]
+	require.Equal(t, evm.AssetTransferMethodPermit2, permit2.AssetTransferMethod)
+	require.False(t, permit2.SupportsEip2612)
+	require.Equal(t, evm.AssetTransferMethodPermit2, permit2612.AssetTransferMethod)
+	require.True(t, permit2612.SupportsEip2612)
+
+	tests := []struct {
+		name     string
+		network  string
+		expected map[string]interface{}
+	}{
+		{"EIP-3009 default asset", usdcNetwork, map[string]interface{}{"name": usdc.Name, "version": usdc.Version}},
+		{"Permit2 asset without EIP-2612", permit2Network, map[string]interface{}{"assetTransferMethod": "permit2"}},
+		{"Permit2 asset with EIP-2612", permit2612Network, map[string]interface{}{
+			"name": permit2612.Name, "version": permit2612.Version, "assetTransferMethod": "permit2",
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := server.ParsePrice("$0.01", x402.Network(tt.network))
+			require.NoError(t, err)
+			if !reflect.DeepEqual(result.Extra, tt.expected) {
+				t.Errorf("extra = %v, want %v", result.Extra, tt.expected)
+			}
+		})
+	}
+}
+
+func TestEnhancePaymentRequirementsDefaultAssetDomain(t *testing.T) {
+	server := NewExactEvmScheme()
+	usdcNetwork := "eip155:8453"
+	usdc := evm.DefaultAssets[usdcNetwork][0]
+	permit2Network := "eip155:743111"
+	permit2 := evm.DefaultAssets[permit2Network][0]
+	permit2612Network := "eip155:4326"
+	permit2612 := evm.DefaultAssets[permit2612Network][0]
+	require.Equal(t, evm.AssetTransferMethodPermit2, permit2.AssetTransferMethod)
+	require.False(t, permit2.SupportsEip2612)
+	require.Equal(t, evm.AssetTransferMethodPermit2, permit2612.AssetTransferMethod)
+	require.True(t, permit2612.SupportsEip2612)
+
+	tests := []struct {
+		name     string
+		network  string
+		asset    string
+		extra    map[string]interface{}
+		expected map[string]interface{}
+	}{
+		{"fills EIP-3009 domain", usdcNetwork, usdc.Asset, nil, map[string]interface{}{"name": usdc.Name, "version": usdc.Version}},
+		{"keeps a caller-supplied name", usdcNetwork, usdc.Asset, map[string]interface{}{"name": "custom"}, map[string]interface{}{"name": "custom", "version": usdc.Version}},
+		{"omits domain for Permit2 without EIP-2612", permit2Network, permit2.Asset, nil, map[string]interface{}{}},
+		{"fills domain for Permit2 with EIP-2612", permit2612Network, permit2612.Asset, nil, map[string]interface{}{"name": permit2612.Name, "version": permit2612.Version}},
+		{"does not fill assetTransferMethod", permit2Network, permit2.Asset, map[string]interface{}{"assetTransferMethod": "eip3009"}, map[string]interface{}{"assetTransferMethod": "eip3009"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := server.EnhancePaymentRequirements(context.Background(), types.PaymentRequirements{
+				Scheme:            "exact",
+				Network:           tt.network,
+				Asset:             tt.asset,
+				Amount:            "1000",
+				PayTo:             "0x1234567890123456789012345678901234567890",
+				MaxTimeoutSeconds: 3600,
+				Extra:             tt.extra,
+			}, types.SupportedKind{}, nil)
+			require.NoError(t, err)
+			if !reflect.DeepEqual(result.Extra, tt.expected) {
+				t.Errorf("extra = %v, want %v", result.Extra, tt.expected)
+			}
+		})
+	}
 }

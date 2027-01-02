@@ -127,6 +127,9 @@ type ServerHookContext struct {
 	Arguments           map[string]interface{}
 	PaymentRequirements types.PaymentRequirements
 	PaymentPayload      types.PaymentPayload
+	// Payer is reported by the facilitator: from the verify response, or from the
+	// before-handler settlement for flows that settle before the handler. Empty if not reported.
+	Payer string
 }
 
 // BeforeExecutionHook is called before tool execution (can abort)
