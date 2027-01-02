@@ -110,6 +110,37 @@ describe("computeRoutePatterns", () => {
     expect(findMatchingRoute(patterns, "/api/alice/files/report", "GET")).toEqual(patterns[0]);
   });
 
+  it.each([
+    "/api/users/a%2Fb",
+    "/api/users/a%2fb",
+    "/api/users/a%5Cb",
+    "/api/users/a\\b",
+    "/api/users/%2F",
+  ])("should match route parameters containing encoded separators: %s", path => {
+    const patterns = computeRoutePatterns({ "/api/users/[id]": "$0.01" });
+
+    expect(findMatchingRoute(patterns, path, "GET")).toEqual(patterns[0]);
+  });
+
+  it("should not match an encoded static route for a raw backslash", () => {
+    const patterns = computeRoutePatterns({ "/api/users/a%5Cb": "$0.01" });
+
+    expect(findMatchingRoute(patterns, "/api/users/a\\b", "GET")).toBeUndefined();
+    expect(findMatchingRoute(patterns, "/api/users/a%5Cb", "GET")).toEqual(patterns[0]);
+  });
+
+  it.each(["/api/users/%61%5Cb", "/api/users/a%5C%62", "/api/users/%61%2Fb"])(
+    "should not match an encoded static route through other escapes: %s",
+    path => {
+      const patterns = computeRoutePatterns({
+        "/api/users/a%5Cb": "$0.01",
+        "/api/users/a%2Fb": "$0.01",
+      });
+
+      expect(findMatchingRoute(patterns, path, "GET")).toBeUndefined();
+    },
+  );
+
   it("should handle route parameters", () => {
     const routes: RoutesConfig = {
       "/api/users/[id]": "$0.01",
@@ -196,6 +227,20 @@ describe("findMatchingRoute", () => {
   it("should match routes with specific verbs", () => {
     const result = findMatchingRoute(routePatterns, "/api/test", "POST");
     expect(result).toEqual(routePatterns[1]);
+  });
+
+  it("should match HEAD to a GET route", () => {
+    const result = findMatchingRoute(routePatterns, "/api/test", "HEAD");
+    expect(result).toEqual(routePatterns[0]);
+  });
+
+  it("should prefer an explicit HEAD route over the GET fallback", () => {
+    const explicitPatterns = computeRoutePatterns({
+      "GET /api/test": "$0.01",
+      "HEAD /api/test": "$0.02",
+    });
+    const result = findMatchingRoute(explicitPatterns, "/api/test", "HEAD");
+    expect(result).toEqual(explicitPatterns[1]);
   });
 
   it("should not match routes with wrong verbs", () => {
@@ -497,7 +542,7 @@ describe("processPriceToAtomicAmount", () => {
   it("should handle zero price", () => {
     const result = processPriceToAtomicAmount("$0", "base-sepolia");
     expect(result).toEqual({
-      error: expect.stringContaining("Number must be greater than or equal to 0.0001"),
+      error: expect.stringContaining("expected number to be >=0.0001"),
     });
   });
 });

@@ -24,20 +24,23 @@ import {
   x402UptoPermit2ProxyAddress,
 } from "../../constants";
 import {
-  ErrAssetNotDeployedContract,
   ErrErc20ApprovalTxFailed,
   ErrPermit2AmountMismatch,
+  ErrPermit2FailedToVerifySignature,
   ErrUptoSettlementExceedsAmount,
   ErrUptoFacilitatorMismatch,
+  ErrUptoInvalidPayload,
+  ErrUptoInvalidRequiredAmount,
   ErrUptoInvalidScheme,
   ErrUptoNetworkMismatch,
   ErrUptoTransactionFailed,
 } from "./errors";
 import { FacilitatorEvmSigner } from "../../signer";
 import { UptoPermit2Payload } from "../../types";
+import { startAssetContractCheck } from "../../assetCache";
 import { finalHashFromTwoRequestSend, getEvmChainId, isValidTxHash } from "../../utils";
 import { validateErc20ApprovalForPayment } from "../../shared/erc20approval";
-import { verifyTypedDataSignature } from "../../shared/verifySignature";
+import { checkTypedDataSignature } from "../../shared/verifySignature";
 import {
   buildUptoPermit2SettleArgs,
   mapSettleError,
@@ -63,6 +66,8 @@ const uptoProxyConfig: Permit2ProxyConfig = {
 
 export interface VerifyUptoPermit2Options {
   simulate?: boolean;
+  /** Amount to simulate the settle call with. Defaults to `requirements.amount`. */
+  simulationAmount?: bigint;
 }
 
 export interface UptoPermit2FacilitatorConfig {
@@ -112,10 +117,8 @@ export async function verifyUptoPermit2(
   const chainId = getEvmChainId(requirements.network);
   const tokenAddress = getAddress(requirements.asset);
 
-  const assetBytecode = await signer.getCode({ address: tokenAddress });
-  if (!assetBytecode || assetBytecode === "0x") {
-    return { isValid: false, invalidReason: ErrAssetNotDeployedContract, payer };
-  }
+  // Run the asset-contract check concurrently with the signature check below.
+  const assetCheck = startAssetContractCheck(signer, requirements.network, requirements.asset);
 
   if (
     getAddress(permit2Payload.permit2Authorization.spender) !==
@@ -138,7 +141,6 @@ export async function verifyUptoPermit2(
     };
   }
 
-  // Verify the facilitator address in the witness matches our own address
   const facilitatorAddresses = signer.getAddresses();
   const witnessFacilitator = getAddress(permit2Payload.permit2Authorization.witness.facilitator);
   const isFacilitatorMatch = facilitatorAddresses.some(
@@ -148,6 +150,18 @@ export async function verifyUptoPermit2(
     return {
       isValid: false,
       invalidReason: ErrUptoFacilitatorMismatch,
+      payer,
+    };
+  }
+
+  let requiredAmount: bigint;
+  try {
+    requiredAmount = BigInt(requirements.amount);
+  } catch {
+    return {
+      isValid: false,
+      invalidReason: ErrUptoInvalidRequiredAmount,
+      invalidMessage: "invalid required amount format",
       payer,
     };
   }
@@ -169,9 +183,7 @@ export async function verifyUptoPermit2(
     };
   }
 
-  if (
-    BigInt(permit2Payload.permit2Authorization.permitted.amount) !== BigInt(requirements.amount)
-  ) {
+  if (BigInt(permit2Payload.permit2Authorization.permitted.amount) !== requiredAmount) {
     return {
       isValid: false,
       invalidReason: ErrPermit2AmountMismatch,
@@ -216,12 +228,28 @@ export async function verifyUptoPermit2(
   // on-chain SignatureVerification: ecrecover when the address has no code,
   // strict EIP-1271 isValidSignature when it does. No ECDSA fallback for
   // addresses with code (would accept sigs Permit2 rejects on-chain).
-  const signatureValid = await verifyTypedDataSignature(signer, {
+  const signatureCheck = await checkTypedDataSignature(signer, {
     address: payer,
     ...permit2TypedData,
     signature: permit2Payload.signature,
   });
-  if (!signatureValid) {
+
+  const assetReason = await assetCheck.await();
+  if (assetReason) {
+    return { isValid: false, invalidReason: assetReason, payer };
+  }
+
+  // An RPC failure during the check is not an invalid signature
+  if (signatureCheck.status === "unverifiable") {
+    return {
+      isValid: false,
+      invalidReason: ErrPermit2FailedToVerifySignature,
+      invalidMessage: "payer signature lookup failed",
+      payer,
+    };
+  }
+
+  if (signatureCheck.status === "invalid") {
     return {
       isValid: false,
       invalidReason: "invalid_permit2_signature",
@@ -229,18 +257,18 @@ export async function verifyUptoPermit2(
     };
   }
 
-  // If simulation is disabled, return early
   if (options?.simulate === false) {
     return { isValid: true, invalidReason: undefined, payer };
   }
 
   const facilitatorAddress = getAddress(permit2Payload.permit2Authorization.witness.facilitator);
-  // Per spec §Phase 3 Step 7: simulate with requirements.amount (the worst-case charge).
-  // At verify time, requirements.amount = max authorized amount.
-  // At settle time, requirements.amount = actual settlement amount (≤ max).
+  // Per spec §Phase 3 Step 10: at verify time simulate with requirements.amount (the worst-case
+  // charge). Settle passes the actual settlement amount (≤ max) via options.simulationAmount,
+  // as §Settle-Time Verification requires.
+  const simulationAmount = options?.simulationAmount ?? requiredAmount;
   const uptoSettleArgs = buildUptoPermit2SettleArgs(
     permit2Payload,
-    BigInt(requirements.amount),
+    simulationAmount,
     facilitatorAddress,
   );
 
@@ -263,7 +291,7 @@ export async function verifyUptoPermit2(
         signer,
         tokenAddress,
         permit2Payload,
-        requirements.amount,
+        simulationAmount.toString(),
       );
     }
 
@@ -300,7 +328,7 @@ export async function verifyUptoPermit2(
             signer,
             tokenAddress,
             permit2Payload,
-            requirements.amount,
+            simulationAmount.toString(),
           );
         }
         return { isValid: true, invalidReason: undefined, payer };
@@ -311,7 +339,7 @@ export async function verifyUptoPermit2(
         signer,
         tokenAddress,
         payer,
-        requirements.amount,
+        simulationAmount.toString(),
       );
     }
   }
@@ -323,7 +351,7 @@ export async function verifyUptoPermit2(
       signer,
       tokenAddress,
       permit2Payload,
-      requirements.amount,
+      simulationAmount.toString(),
     );
   }
 
@@ -367,7 +395,26 @@ export async function settleUptoPermit2(
 ): Promise<SettleResponse> {
   const payer = permit2Payload.permit2Authorization.from;
   const signature = permit2Payload.signature;
-  const settlementAmount = BigInt(requirements.amount);
+  let settlementAmount: bigint;
+  try {
+    // BigInt("") is 0n, so an empty amount would otherwise settle as a zero charge.
+    if (typeof requirements.amount !== "string" || requirements.amount.trim() === "") {
+      throw new Error("empty settlement amount");
+    }
+    settlementAmount = BigInt(requirements.amount);
+    if (settlementAmount < 0n) {
+      throw new Error("negative settlement amount");
+    }
+  } catch {
+    return {
+      success: false,
+      network: payload.accepted.network,
+      transaction: "",
+      errorReason: ErrUptoInvalidPayload,
+      errorMessage: "invalid settlement amount",
+      payer,
+    };
+  }
 
   // Fast path: a prior settle attempt for this exact payload already
   // broadcast a transaction whose receipt wait failed (settlement_pending).
@@ -397,13 +444,44 @@ export async function settleUptoPermit2(
     }
   }
 
+  let permittedAmount: bigint;
+  try {
+    // settleUptoPermit2 is exported, so do not rely on validateUptoPermit2Payload having run first.
+    const permitted = permit2Payload.permit2Authorization.permitted.amount;
+    if (typeof permitted !== "string" || permitted.trim() === "") {
+      throw new Error("empty permitted amount");
+    }
+    permittedAmount = BigInt(permitted);
+    if (permittedAmount < 0n) {
+      throw new Error("negative permitted amount");
+    }
+  } catch {
+    return {
+      success: false,
+      network: payload.accepted.network,
+      transaction: "",
+      errorReason: ErrUptoInvalidPayload,
+      errorMessage: "invalid permitted amount",
+      payer,
+    };
+  }
+
+  if (settlementAmount > permittedAmount) {
+    return {
+      success: false,
+      network: payload.accepted.network,
+      transaction: "",
+      errorReason: ErrUptoSettlementExceedsAmount,
+      payer,
+    };
+  }
+
   // Re-verify the signature before settling. We override `requirements.amount`
   // with the *authorized maximum* (`permitted.amount`) — NOT the actual
   // settlement amount — because `verifyUptoPermit2` performs strict equality
   // (`permitted.amount === requirements.amount`) to confirm the payload matches
-  // what the client signed.  The actual settlement amount, which may be lower
-  // than the authorized maximum, is validated separately in the guard below
-  // (`settlementAmount > permitted.amount`).
+  // what the client signed. The simulation, however, must charge the actual
+  // settlement amount: the payer only needs to cover what is settled.
   const verifyRequirements: PaymentRequirements = {
     ...requirements,
     amount: permit2Payload.permit2Authorization.permitted.amount,
@@ -415,7 +493,10 @@ export async function settleUptoPermit2(
     verifyRequirements,
     permit2Payload,
     context,
-    { simulate: config?.simulateInSettle ?? true },
+    {
+      simulate: (config?.simulateInSettle ?? true) && settlementAmount > 0n,
+      simulationAmount: settlementAmount,
+    },
   );
   if (!valid.isValid) {
     return {
@@ -423,6 +504,7 @@ export async function settleUptoPermit2(
       network: payload.accepted.network,
       transaction: "",
       errorReason: valid.invalidReason ?? "invalid_scheme",
+      errorMessage: valid.invalidMessage,
       payer,
     };
   }
@@ -435,16 +517,6 @@ export async function settleUptoPermit2(
       network: payload.accepted.network,
       payer,
       amount: "0",
-    };
-  }
-
-  if (settlementAmount > BigInt(permit2Payload.permit2Authorization.permitted.amount)) {
-    return {
-      success: false,
-      network: payload.accepted.network,
-      transaction: "",
-      errorReason: ErrUptoSettlementExceedsAmount,
-      payer,
     };
   }
 

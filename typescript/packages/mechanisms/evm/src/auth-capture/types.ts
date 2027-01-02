@@ -13,8 +13,13 @@
  */
 
 import type { PendingSettlementStore } from "@x402/core/facilitator";
-import type { TypedData } from "viem";
-import type { AssetTransferMethod } from "../types";
+import { isAddress, isHex, maxUint120, size, type TypedData } from "viem";
+import { isUint256DecimalString, type AssetTransferMethod } from "../types";
+import type {
+  AuthCaptureDelegatedAuthStorage,
+  DelegatedSettleContext,
+  OnDelegatedAuthStorageError,
+} from "./facilitator/delegatedAuth";
 
 export type AuthCapturePaymentFlow = "escrow" | "authorization";
 export type AuthCaptureCaptureMode = "sync" | "deferred";
@@ -29,6 +34,15 @@ export interface AuthorizerSigner {
     message: Record<string, unknown>;
   }): Promise<`0x${string}`>;
 }
+
+/**
+ * Who produces `authorizerSignature` for a published `receiverAuthorizer`:
+ * - `self`: the scheme's `receiverAuthorizerSigner`, which signs locally.
+ * - `delegated`: a non-zero authorizer the server holds no key for; payloads go out unsigned
+ *   and the facilitator signs after authenticating the request out of band.
+ * - `collect-only`: the zero address; the facilitator relays no lifecycle.
+ */
+export type AuthorizerMode = "self" | "delegated" | "collect-only";
 
 type AuthCaptureLifecycleExtra =
   | {
@@ -123,7 +137,47 @@ export type OperatorAllowlistEntry = {
 export type AuthCaptureFacilitatorConfig = {
   feeTerms?: AuthCaptureFeeTerms;
   operators?: OperatorAllowlistEntry[];
-  receiverAuthorizer?: `0x${string}`;
+  /**
+   * Operator addresses `/supported` advertises one at a time as `extra.captureAuthorizer`.
+   * Each MUST be an address of one of the facilitator signers, and stay usable (and funded
+   * when {@link refundFunding} is on) until its payments pass `refundDeadline`. Omitted or
+   * empty advertises every signer address. Settlement still accepts any signer address, so
+   * narrowing the pool retires an address from new payments without stranding old ones.
+   */
+  captureAuthorizers?: `0x${string}`[];
+  /**
+   * Picks the pool member for one `/supported` response. An omitted selector, or a result
+   * outside `candidates`, falls back to a random pick.
+   */
+  selectCaptureAuthorizer?: (
+    network: string,
+    candidates: readonly `0x${string}`[],
+  ) => `0x${string}` | undefined;
+  /**
+   * Enables facilitator-delegated receiver authorization. Advertised as `/supported`
+   * `extra.receiverAuthorizer`; the facilitator signs `charge` and lifecycle digests with it
+   * when the server omits `authorizerSignature`. Requires {@link resolveCallerIdentity}.
+   */
+  authorizerSigner?: AuthorizerSigner;
+  /**
+   * Authenticates the caller of a delegated settle out of band and returns a stable identity.
+   * Returning `undefined` or an empty string (or throwing) rejects the settle. The identity
+   * must be the same across the `authorize` and the later lifecycle settles of one payment.
+   * Required when {@link authorizerSigner} is set, and only valid with it.
+   */
+  resolveCallerIdentity?: (
+    ctx: DelegatedSettleContext,
+  ) => Promise<string | undefined> | string | undefined;
+  /**
+   * Caller bindings for delegated payments. Required with {@link authorizerSigner},
+   * {@link resolveCallerIdentity}, and {@link onStorageError}; omitted means delegation is off.
+   */
+  delegatedAuthStorage?: AuthCaptureDelegatedAuthStorage;
+  /**
+   * Called when reverting or deleting a binding fails. Required with delegation; must not
+   * replace the settle result.
+   */
+  onStorageError?: OnDelegatedAuthStorageError;
   /**
    * Max gas for a custom-operator collect relay (`authorize` or `charge`).
    * Used as the verify reject threshold and as a hard broadcast ceiling.
@@ -199,14 +253,15 @@ type ChargeCompletionV1_0 = {
   amount: string;
   feeBps: number;
   feeReceiver: `0x${string}`;
-  authorizerSignature: `0x${string}`;
+  /** Omitted when the authorizer is delegated to the facilitator. */
+  authorizerSignature?: `0x${string}`;
 };
 
 type ChargeCompletionV1_1 = {
   amount: string;
   feeAmount: string;
   feeReceiver: `0x${string}`;
-  authorizerSignature: `0x${string}`;
+  authorizerSignature?: `0x${string}`;
 };
 
 type ChargeCompletion = ChargeCompletionV1_0 | ChargeCompletionV1_1;
@@ -259,7 +314,8 @@ export type AuthCaptureCollectPayload = Eip3009Payload | Permit2Payload;
 type LifecycleBase = {
   paymentInfo: PaymentInfoStruct;
   saltNonce: `0x${string}`;
-  authorizerSignature: `0x${string}`;
+  /** Omitted when the authorizer is delegated to the facilitator, which signs after authenticating the caller. */
+  authorizerSignature?: `0x${string}`;
 };
 
 export type CapturePayload = LifecycleBase & {
@@ -269,11 +325,17 @@ export type CapturePayload = LifecycleBase & {
   expectedCapturableAmount: string;
   expectedRefundableAmount: string;
   voidAuthorizerSignature?: `0x${string}`;
+  /**
+   * Delegated authorizer only: asks the facilitator to sign the `Void` leg for the remaining
+   * hold. Requires `authorizerSignature` and `voidAuthorizerSignature` to be absent.
+   */
+  voidRemainder?: true;
 } & ({ feeBps: number; feeAmount?: never } | { feeAmount: string; feeBps?: never });
 
 export type VoidPayload = LifecycleBase & {
   type: "void";
   voidAuthorizerSignature?: never;
+  voidRemainder?: never;
 };
 
 export type RefundPayload = LifecycleBase & {
@@ -282,9 +344,15 @@ export type RefundPayload = LifecycleBase & {
   expectedCapturableAmount: string;
   expectedRefundableAmount: string;
   voidAuthorizerSignature?: never;
+  voidRemainder?: never;
 };
 
 export type AuthCaptureLifecyclePayload = CapturePayload | VoidPayload | RefundPayload;
+
+/** A lifecycle payload carrying the authorizer signature, whoever produced it. */
+export type SignedLifecyclePayload = AuthCaptureLifecyclePayload & {
+  authorizerSignature: `0x${string}`;
+};
 
 export type AuthCapturePayload = AuthCaptureCollectPayload | AuthCaptureLifecyclePayload;
 
@@ -310,19 +378,38 @@ export function isLifecyclePayload(value: unknown): value is AuthCaptureLifecycl
 export function isCapturePayload(value: unknown): value is CapturePayload {
   if (!isLifecyclePayload(value) || value.type !== "capture") return false;
   const v = value as Record<string, unknown>;
-  const hasFeeBps = typeof v.feeBps === "number";
-  const hasFeeAmount = typeof v.feeAmount === "string";
-  if (hasFeeBps === hasFeeAmount) return false;
+  const hasFeeBps = isUintNumber(v.feeBps, 16) && v.feeAmount === undefined;
+  const hasFeeAmount = isUint256DecimalString(v.feeAmount) && v.feeBps === undefined;
+  if (!hasFeeBps && !hasFeeAmount) return false;
   return (
     isPaymentInfoStruct(v.paymentInfo) &&
-    typeof v.saltNonce === "string" &&
-    typeof v.amount === "string" &&
-    typeof v.feeReceiver === "string" &&
-    typeof v.expectedCapturableAmount === "string" &&
-    typeof v.expectedRefundableAmount === "string" &&
-    typeof v.authorizerSignature === "string" &&
-    (v.voidAuthorizerSignature === undefined || typeof v.voidAuthorizerSignature === "string")
+    isUint256Hex(v.saltNonce) &&
+    isUint256DecimalString(v.amount) &&
+    isAnyCaseAddress(v.feeReceiver) &&
+    isUint256DecimalString(v.expectedCapturableAmount) &&
+    isUint256DecimalString(v.expectedRefundableAmount) &&
+    (v.authorizerSignature === undefined || typeof v.authorizerSignature === "string") &&
+    (v.voidAuthorizerSignature === undefined || typeof v.voidAuthorizerSignature === "string") &&
+    isDelegatedCaptureShape(v)
   );
+}
+
+/**
+ * Cross-field rules for a capture whose signatures may be delegated: a void signature needs
+ * the capture signature, and `voidRemainder` is the unsigned stand-in for the void signature.
+ *
+ * @param v - Capture payload fields.
+ * @returns True when the signature fields are mutually consistent.
+ */
+function isDelegatedCaptureShape(v: Record<string, unknown>): boolean {
+  if (v.voidRemainder !== undefined) {
+    return (
+      v.voidRemainder === true &&
+      v.authorizerSignature === undefined &&
+      v.voidAuthorizerSignature === undefined
+    );
+  }
+  return v.authorizerSignature !== undefined || v.voidAuthorizerSignature === undefined;
 }
 
 /**
@@ -336,9 +423,10 @@ export function isVoidPayload(value: unknown): value is VoidPayload {
   const v = value as Record<string, unknown>;
   return (
     isPaymentInfoStruct(v.paymentInfo) &&
-    typeof v.saltNonce === "string" &&
-    typeof v.authorizerSignature === "string" &&
-    v.voidAuthorizerSignature === undefined
+    isUint256Hex(v.saltNonce) &&
+    (v.authorizerSignature === undefined || typeof v.authorizerSignature === "string") &&
+    v.voidAuthorizerSignature === undefined &&
+    v.voidRemainder === undefined
   );
 }
 
@@ -353,12 +441,13 @@ export function isRefundPayload(value: unknown): value is RefundPayload {
   const v = value as Record<string, unknown>;
   return (
     isPaymentInfoStruct(v.paymentInfo) &&
-    typeof v.saltNonce === "string" &&
-    typeof v.amount === "string" &&
-    typeof v.expectedCapturableAmount === "string" &&
-    typeof v.expectedRefundableAmount === "string" &&
-    typeof v.authorizerSignature === "string" &&
-    v.voidAuthorizerSignature === undefined
+    isUint256Hex(v.saltNonce) &&
+    isUint256DecimalString(v.amount) &&
+    isUint256DecimalString(v.expectedCapturableAmount) &&
+    isUint256DecimalString(v.expectedRefundableAmount) &&
+    (v.authorizerSignature === undefined || typeof v.authorizerSignature === "string") &&
+    v.voidAuthorizerSignature === undefined &&
+    v.voidRemainder === undefined
   );
 }
 
@@ -372,33 +461,77 @@ function isPaymentInfoStruct(value: unknown): value is PaymentInfoStruct {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
   return (
-    typeof v.operator === "string" &&
-    typeof v.payer === "string" &&
-    typeof v.receiver === "string" &&
-    typeof v.token === "string" &&
-    typeof v.maxAmount === "string" &&
-    typeof v.preApprovalExpiry === "number" &&
-    typeof v.authorizationExpiry === "number" &&
-    typeof v.refundExpiry === "number" &&
-    typeof v.minFeeBps === "number" &&
-    typeof v.maxFeeBps === "number" &&
-    typeof v.feeReceiver === "string" &&
-    typeof v.salt === "string"
+    isEncodableAddress(v.operator) &&
+    isEncodableAddress(v.payer) &&
+    isEncodableAddress(v.receiver) &&
+    isEncodableAddress(v.token) &&
+    isUint256DecimalString(v.maxAmount) &&
+    BigInt(v.maxAmount) <= maxUint120 &&
+    isUintNumber(v.preApprovalExpiry, 48) &&
+    isUintNumber(v.authorizationExpiry, 48) &&
+    isUintNumber(v.refundExpiry, 48) &&
+    isUintNumber(v.minFeeBps, 16) &&
+    isUintNumber(v.maxFeeBps, 16) &&
+    isEncodableAddress(v.feeReceiver) &&
+    isUint256Hex(v.salt)
   );
 }
 
 /**
- * Whether `value` is a 0x-prefixed hex string.
+ * Whether `value` is a non-empty 0x-prefixed hex string that fits in a uint256.
  *
  * @param value - Candidate wire field.
- * @returns True when `value` is hex.
+ * @returns True when `value` is uint256 hex.
  */
-function isHexString(value: unknown): value is `0x${string}` {
-  return typeof value === "string" && value.startsWith("0x");
+function isUint256Hex(value: unknown): value is `0x${string}` {
+  return isHex(value) && value.length > 2 && size(value) <= 32;
 }
 
 /**
- * Parse the four charge-completion fields as an all-or-none group.
+ * Whether `value` is an integer that fits in a `uint<bits>`.
+ *
+ * @param value - Candidate wire field.
+ * @param bits - Width of the onchain type (at most 53).
+ * @returns True when `value` is in range.
+ */
+function isUintNumber(value: unknown, bits: number): value is number {
+  return Number.isInteger(value) && (value as number) >= 0 && (value as number) < 2 ** bits;
+}
+
+/**
+ * Whether `value` is an address viem can ABI-encode, which requires a valid checksum when the
+ * address is mixed case.
+ *
+ * @param value - Candidate wire field.
+ * @returns True when `value` is an encodable address.
+ */
+function isEncodableAddress(value: unknown): value is `0x${string}` {
+  return typeof value === "string" && isAddress(value);
+}
+
+/**
+ * Whether `value` is an address in any casing, for fields that are checksummed before encoding.
+ *
+ * @param value - Candidate wire field.
+ * @returns True when `value` is an address.
+ */
+function isAnyCaseAddress(value: unknown): value is `0x${string}` {
+  return typeof value === "string" && isAddress(value, { strict: false });
+}
+
+/**
+ * Whether `value` is absent or a string.
+ *
+ * @param value - Candidate wire field.
+ * @returns True when `value` is undefined or a string.
+ */
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+/**
+ * Parse the charge-completion fields as an all-or-none group. The authorizer signature is
+ * optional because a facilitator-delegated authorizer produces it at settle time.
  *
  * @param v - Collect payload fields.
  * @returns ChargeCompletion when all four are present and well-typed; undefined when all are absent.
@@ -412,31 +545,31 @@ function readChargeCompletion(v: Record<string, unknown>): ChargeCompletion | un
     "authorizerSignature" in v;
   if (!hasAny) return undefined;
   if (
-    typeof v.amount === "string" &&
-    typeof v.feeBps === "number" &&
+    isUint256DecimalString(v.amount) &&
+    isUintNumber(v.feeBps, 16) &&
     v.feeAmount === undefined &&
-    typeof v.feeReceiver === "string" &&
-    typeof v.authorizerSignature === "string"
+    isAnyCaseAddress(v.feeReceiver) &&
+    isOptionalString(v.authorizerSignature)
   ) {
     return {
       amount: v.amount,
       feeBps: v.feeBps,
-      feeReceiver: v.feeReceiver as `0x${string}`,
-      authorizerSignature: v.authorizerSignature as `0x${string}`,
+      feeReceiver: v.feeReceiver,
+      authorizerSignature: v.authorizerSignature as `0x${string}` | undefined,
     };
   }
   if (
-    typeof v.amount === "string" &&
-    typeof v.feeAmount === "string" &&
+    isUint256DecimalString(v.amount) &&
+    isUint256DecimalString(v.feeAmount) &&
     v.feeBps === undefined &&
-    typeof v.feeReceiver === "string" &&
-    typeof v.authorizerSignature === "string"
+    isAnyCaseAddress(v.feeReceiver) &&
+    isOptionalString(v.authorizerSignature)
   ) {
     return {
       amount: v.amount,
       feeAmount: v.feeAmount,
-      feeReceiver: v.feeReceiver as `0x${string}`,
-      authorizerSignature: v.authorizerSignature as `0x${string}`,
+      feeReceiver: v.feeReceiver,
+      authorizerSignature: v.authorizerSignature as `0x${string}` | undefined,
     };
   }
   return undefined;
@@ -454,11 +587,11 @@ function collectExtras(
   | { salt: `0x${string}`; saltNonce?: never }
   | { salt: `0x${string}`; saltNonce: `0x${string}` }
   | undefined {
-  if (!isHexString(v.salt)) return undefined;
+  if (!isUint256Hex(v.salt)) return undefined;
   if (v.saltNonce === undefined) {
     return { salt: v.salt };
   }
-  if (!isHexString(v.saltNonce)) return undefined;
+  if (!isUint256Hex(v.saltNonce)) return undefined;
   return { salt: v.salt, saltNonce: v.saltNonce };
 }
 
@@ -478,6 +611,18 @@ export function isEip3009Payload(value: unknown): value is Eip3009Payload {
     typeof v.authorization !== "object" ||
     v.authorization === null ||
     typeof v.signature !== "string"
+  ) {
+    return false;
+  }
+  const a = v.authorization as Record<string, unknown>;
+  if (
+    !isEncodableAddress(a.from) ||
+    !isAnyCaseAddress(a.to) ||
+    !isUint256DecimalString(a.value) ||
+    !isUint256DecimalString(a.validAfter) ||
+    !isUint256DecimalString(a.validBefore) ||
+    !isHex(a.nonce) ||
+    size(a.nonce) !== 32
   ) {
     return false;
   }
@@ -510,15 +655,17 @@ export function isPermit2Payload(value: unknown): value is Permit2Payload {
   if (typeof v.permit2Authorization !== "object" || v.permit2Authorization === null) return false;
   const a = v.permit2Authorization as Record<string, unknown>;
   if (
-    typeof a.from !== "string" ||
-    typeof a.spender !== "string" ||
-    typeof a.nonce !== "string" ||
-    typeof a.deadline !== "string" ||
+    !isEncodableAddress(a.from) ||
+    !isAnyCaseAddress(a.spender) ||
+    !isUint256DecimalString(a.nonce) ||
+    !isUint256DecimalString(a.deadline) ||
     typeof a.permitted !== "object" ||
     a.permitted === null
   ) {
     return false;
   }
+  const permitted = a.permitted as Record<string, unknown>;
+  if (!isAnyCaseAddress(permitted.token) || !isUint256DecimalString(permitted.amount)) return false;
   const saltFields = collectExtras(v);
   if (!saltFields) return false;
   const hasAnyCharge =

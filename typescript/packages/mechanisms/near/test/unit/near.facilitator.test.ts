@@ -1,6 +1,6 @@
 import { actionCreators } from "@near-js/transactions";
 import type { PaymentRequirements } from "@x402/core/types";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ExactNearScheme } from "../../src/exact/facilitator/scheme";
 import { SettlementCache } from "../../src/settlement-cache";
 import { settlementCacheKey } from "../../src/utils";
@@ -361,6 +361,22 @@ describe("near facilitator settle", () => {
     expect(submitted).toBe(false);
   });
 
+  it("surfaces the verification message in errorMessage", async () => {
+    const { scheme, requirements, payload } = await validSetup();
+    vi.spyOn(scheme, "verify").mockResolvedValue({
+      isValid: false,
+      invalidReason: "unexpected_verify_error",
+      invalidMessage: "rpc timeout while fetching access key",
+      payer: "alice.testnet",
+    });
+
+    const result = await scheme.settle(payload, requirements);
+
+    expect(result.success).toBe(false);
+    expect(result.errorReason).toBe("unexpected_verify_error");
+    expect(result.errorMessage).toBe("rpc timeout while fetching access key");
+  });
+
   it("rejects duplicate in-flight settlements (spec §10)", async () => {
     const requirements = makeRequirements();
     const { b64 } = await buildSignedDelegateB64();
@@ -373,5 +389,20 @@ describe("near facilitator settle", () => {
     const result = await scheme.settle(makePayload(b64, requirements), requirements);
     expect(result.success).toBe(false);
     expect(result.errorReason).toBe("duplicate_settlement");
+  });
+
+  it("evicts cache entries whose delegate window has passed (spec §10)", async () => {
+    const requirements = makeRequirements();
+    const { b64 } = await buildSignedDelegateB64();
+    const cache = new SettlementCache();
+    const scheme = new ExactNearScheme(mockFacilitatorSigner({ blockHeight: 1000n }), cache);
+
+    // An orphaned row: inserted by a settle that never reached release(). Its
+    // max_block_height 999 has passed at final height 1000, so it cannot land.
+    cache.isDuplicate(settlementCacheKey("expired-delegate"), 999n);
+
+    const result = await scheme.settle(makePayload(b64, requirements), requirements);
+    expect(result.success).toBe(true);
+    expect(cache.isDuplicate(settlementCacheKey("expired-delegate"), 999n)).toBe(false);
   });
 });

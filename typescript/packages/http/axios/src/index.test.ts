@@ -1,4 +1,4 @@
-import {
+import axios, {
   AxiosError,
   AxiosHeaders,
   AxiosInstance,
@@ -8,6 +8,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { wrapAxiosWithPayment, wrapAxiosWithPaymentFromConfig } from "./index";
 import type { x402Client, x402ClientConfig } from "@x402/core/client";
+import { MAX_CONTROL_PLANE_RESPONSE_BYTES, ResponseBodyTooLargeError } from "@x402/core/http";
 import type { PaymentPayload, PaymentRequired, PaymentRequirements } from "@x402/core/types";
 
 // Mock the @x402/core/client module
@@ -73,7 +74,7 @@ describe("wrapAxiosWithPayment()", () => {
   const createAxiosError = (
     status: number,
     config?: InternalAxiosRequestConfig,
-    data?: PaymentRequired,
+    data?: PaymentRequired | Uint8Array | string,
     headers?: Record<string, string>,
   ): AxiosError => {
     return new AxiosError(
@@ -115,6 +116,7 @@ describe("wrapAxiosWithPayment()", () => {
         },
       },
       request: vi.fn(),
+      getUri: axios.getUri,
     } as unknown as AxiosInstance;
 
     // Create mock client
@@ -150,6 +152,118 @@ describe("wrapAxiosWithPayment()", () => {
       .calls[0][1];
   });
 
+  it("uses the updated 402 requirements after an onPaymentRequired hook retry (#3582)", async () => {
+    const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
+
+    const updatedPaymentRequired: PaymentRequired = {
+      ...validPaymentRequired,
+      accepts: [{ ...validPaymentRequired.accepts[0], amount: "2000000" } as PaymentRequirements],
+    };
+
+    (MockX402HTTPClient.prototype.getPaymentRequiredResponse as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(validPaymentRequired)
+      .mockReturnValueOnce(updatedPaymentRequired);
+    (
+      MockX402HTTPClient.prototype.handlePaymentRequired as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({ "X-Alt-Auth": "token" });
+
+    const successResponse = { data: "success" } as AxiosResponse;
+    (mockAxiosClient.request as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        status: 402,
+        headers: { "PAYMENT-REQUIRED": "second" },
+        data: updatedPaymentRequired,
+      } as unknown as AxiosResponse)
+      .mockResolvedValueOnce(successResponse);
+
+    const error = createAxiosError(402, createErrorConfig(), validPaymentRequired, {
+      "PAYMENT-REQUIRED": "first",
+    });
+
+    const result = await interceptor(error);
+
+    expect(result).toBe(successResponse);
+    expect(MockX402HTTPClient.prototype.getPaymentRequiredResponse).toHaveBeenCalledTimes(2);
+    expect(mockClient.createPaymentPayload).toHaveBeenCalledWith(updatedPaymentRequired);
+  });
+
+  it("reads the hook retry 402 through the case-insensitive header getter (#3582)", async () => {
+    const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
+
+    const updatedPaymentRequired: PaymentRequired = {
+      ...validPaymentRequired,
+      accepts: [{ ...validPaymentRequired.accepts[0], amount: "2000000" } as PaymentRequirements],
+    };
+    const lookups: Record<string, string | undefined> = {};
+
+    (MockX402HTTPClient.prototype.getPaymentRequiredResponse as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(validPaymentRequired)
+      .mockImplementationOnce((getHeader: (name: string) => string | undefined) => {
+        lookups["exact"] = getHeader("x-offer");
+        lookups["fallback"] = getHeader("X-OFFER");
+        lookups["nonString"] = getHeader("X-COUNT");
+        lookups["absent"] = getHeader("X-MISSING");
+        return updatedPaymentRequired;
+      });
+    (
+      MockX402HTTPClient.prototype.handlePaymentRequired as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({ "X-Alt-Auth": "token" });
+
+    (mockAxiosClient.request as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        status: 402,
+        headers: { "x-offer": "base64-offer", "X-COUNT": 3 },
+        data: updatedPaymentRequired,
+      } as unknown as AxiosResponse)
+      .mockResolvedValueOnce({ data: "success" } as AxiosResponse);
+
+    const error = createAxiosError(402, createErrorConfig(), validPaymentRequired, {
+      "PAYMENT-REQUIRED": "first",
+    });
+
+    await interceptor(error);
+
+    expect(lookups).toEqual({
+      exact: "base64-offer",
+      fallback: "base64-offer",
+      nonString: undefined,
+      absent: undefined,
+    });
+    expect(mockClient.createPaymentPayload).toHaveBeenCalledWith(updatedPaymentRequired);
+  });
+
+  it("rejects when the hook retry 402 requirements cannot be parsed (#3582)", async () => {
+    const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
+
+    (MockX402HTTPClient.prototype.getPaymentRequiredResponse as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(validPaymentRequired)
+      .mockImplementationOnce(() => {
+        throw new Error("invalid payment required header");
+      });
+    (
+      MockX402HTTPClient.prototype.handlePaymentRequired as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({ "X-Alt-Auth": "token" });
+
+    (mockAxiosClient.request as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      status: 402,
+      headers: {},
+      data: undefined,
+    } as unknown as AxiosResponse);
+
+    const error = createAxiosError(402, createErrorConfig(), validPaymentRequired, {
+      "PAYMENT-REQUIRED": "first",
+    });
+
+    const caught = await interceptor(error).catch(e => e);
+
+    expect(caught.message).toBe(
+      "Failed to parse payment requirements: invalid payment required header",
+    );
+    expect(caught.cause).toBeInstanceOf(Error);
+    expect((caught.cause as Error).message).toBe("invalid payment required header");
+    expect(mockClient.createPaymentPayload).not.toHaveBeenCalled();
+  });
+
   it("should return the axios client instance", () => {
     const result = wrapAxiosWithPayment(mockAxiosClient, mockClient);
     expect(result).toBe(mockAxiosClient);
@@ -162,7 +276,7 @@ describe("wrapAxiosWithPayment()", () => {
   it("should pass through successful responses", async () => {
     const successHandler = (mockAxiosClient.interceptors.response.use as ReturnType<typeof vi.fn>)
       .mock.calls[0][0];
-    const response = { data: "success" } as AxiosResponse;
+    const response = { status: 200, data: "success" } as AxiosResponse;
     expect(successHandler(response)).toBe(response);
   });
 
@@ -199,6 +313,48 @@ describe("wrapAxiosWithPayment()", () => {
     // Verify the retry config has payment headers and retry flag
     const retryConfig = (mockAxiosClient.request as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(retryConfig.__is402Retry).toBe(true);
+  });
+
+  it("keeps a Cookie array so Axios can join it with semicolons on the paid retry", async () => {
+    const successResponse = { data: "success" } as AxiosResponse;
+    (mockAxiosClient.request as ReturnType<typeof vi.fn>).mockResolvedValue(successResponse);
+
+    const config = createErrorConfig();
+    config.headers.set("Cookie", ["session=demo", "locale=zh"]);
+    config.headers.set("X-Trace", "keep-me");
+
+    await interceptor(createAxiosError(402, config, validPaymentRequired));
+
+    const retryConfig = (mockAxiosClient.request as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(retryConfig.headers.Cookie).toEqual(["session=demo", "locale=zh"]);
+    expect(retryConfig.headers["X-Trace"]).toBe("keep-me");
+    expect(retryConfig.headers["PAYMENT-SIGNATURE"]).toBe("encoded-payment-header");
+  });
+
+  it("keeps empty Cookie array elements so the paid retry matches native join", async () => {
+    const successResponse = { data: "success" } as AxiosResponse;
+    (mockAxiosClient.request as ReturnType<typeof vi.fn>).mockResolvedValue(successResponse);
+
+    const config = createErrorConfig();
+    config.headers.set("Cookie", ["", "locale=zh"]);
+
+    await interceptor(createAxiosError(402, config, validPaymentRequired));
+
+    const retryConfig = (mockAxiosClient.request as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(retryConfig.headers.Cookie).toEqual(["", "locale=zh"]);
+  });
+
+  it("keeps an empty Cookie array so it still overrides an instance default", async () => {
+    const successResponse = { data: "success" } as AxiosResponse;
+    (mockAxiosClient.request as ReturnType<typeof vi.fn>).mockResolvedValue(successResponse);
+
+    const config = createErrorConfig();
+    config.headers.set("Cookie", []);
+
+    await interceptor(createAxiosError(402, config, validPaymentRequired));
+
+    const retryConfig = (mockAxiosClient.request as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(retryConfig.headers.Cookie).toEqual([]);
   });
 
   it("should not retry if already retried", async () => {
@@ -244,6 +400,21 @@ describe("wrapAxiosWithPayment()", () => {
       "Failed to create payment payload: Insufficient funds",
     );
   });
+
+  it.each(["", "   "])(
+    "should name the exception type when payment creation fails with a blank message (%j)",
+    async blank => {
+      const timeout = new Error(blank);
+      timeout.name = "TimeoutError";
+      (mockClient.createPaymentPayload as ReturnType<typeof vi.fn>).mockRejectedValue(timeout);
+
+      const error = createAxiosError(402, createErrorConfig(), validPaymentRequired);
+      const caught = await interceptor(error).catch(rejection => rejection);
+
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught.message).toBe("Failed to create payment payload: TimeoutError");
+    },
+  );
 
   it("should reject with generic error message for unknown parsing errors", async () => {
     const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
@@ -314,7 +485,7 @@ describe("wrapAxiosWithPayment()", () => {
     await expect(interceptor(error)).rejects.toBe(retryError);
   });
 
-  it("should set Access-Control-Expose-Headers on retry request", async () => {
+  it("should not inject Access-Control-Expose-Headers into retry requests", async () => {
     const successResponse = { data: "success" } as AxiosResponse;
     (mockAxiosClient.request as ReturnType<typeof vi.fn>).mockResolvedValue(successResponse);
 
@@ -323,9 +494,7 @@ describe("wrapAxiosWithPayment()", () => {
     await interceptor(error);
 
     const retryConfig = (mockAxiosClient.request as ReturnType<typeof vi.fn>).mock.calls[0][0];
-    expect(retryConfig.headers["Access-Control-Expose-Headers"]).toBe(
-      "PAYMENT-RESPONSE,X-PAYMENT-RESPONSE",
-    );
+    expect(retryConfig.headers["Access-Control-Expose-Headers"]).toBeUndefined();
   });
 
   it("should clone retry headers into a serializable record", async () => {
@@ -411,6 +580,10 @@ describe("wrapAxiosWithPayment()", () => {
 
     expect(result).toBe(successResponse);
     expect(mockAxiosClient.request).toHaveBeenCalledTimes(2);
+    for (const [config] of (mockAxiosClient.request as ReturnType<typeof vi.fn>).mock.calls) {
+      expect(config.headers["Access-Control-Expose-Headers"]).toBeUndefined();
+      expect(config.headers["PAYMENT-SIGNATURE"]).toBeDefined();
+    }
     expect(mockClient.createPaymentPayload).toHaveBeenCalledTimes(2);
     expect(MockX402HTTPClient.prototype.processPaymentResult).toHaveBeenCalledTimes(2);
     expect(MockX402HTTPClient.prototype.processPaymentResult).toHaveBeenNthCalledWith(
@@ -490,6 +663,94 @@ describe("wrapAxiosWithPayment()", () => {
     expect(hookConfig.headers["X-HOOK"]).toBe("handled");
     expect(paidConfig.headers["PAYMENT-SIGNATURE"]).toBe("encoded-payment-header");
     expect(mockClient.createPaymentPayload).toHaveBeenCalledWith(validPaymentRequired);
+  });
+
+  it("rejects an oversized initial 402 response", async () => {
+    const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
+    const oversizedBody = new Uint8Array(MAX_CONTROL_PLANE_RESPONSE_BYTES + 1);
+
+    const error = await interceptor(
+      createAxiosError(402, createErrorConfig(), oversizedBody),
+    ).catch(caught => caught as Error);
+
+    expect(error).toBeInstanceOf(ResponseBodyTooLargeError);
+    expect(mockAxiosClient.request).not.toHaveBeenCalled();
+    expect(MockX402HTTPClient.prototype.getPaymentRequiredResponse).not.toHaveBeenCalled();
+    expect(mockClient.createPaymentPayload).not.toHaveBeenCalled();
+  });
+
+  it("rejects an oversized auth-retry 402 response", async () => {
+    const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
+    const oversizedBody = "x".repeat(MAX_CONTROL_PLANE_RESPONSE_BYTES + 1);
+
+    (
+      MockX402HTTPClient.prototype.handlePaymentRequired as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({ "X-HOOK": "handled" });
+    (mockAxiosClient.request as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      createAxiosResponse(402, oversizedBody),
+    );
+
+    const error = await interceptor(
+      createAxiosError(402, createErrorConfig(), validPaymentRequired),
+    ).catch(caught => caught as Error);
+
+    expect(error).toBeInstanceOf(ResponseBodyTooLargeError);
+    expect(mockAxiosClient.request).toHaveBeenCalledTimes(1);
+    expect(mockClient.createPaymentPayload).not.toHaveBeenCalled();
+  });
+
+  it("rejects an oversized paid-retry 402 response", async () => {
+    const oversizedBody = "x".repeat(MAX_CONTROL_PLANE_RESPONSE_BYTES + 1);
+    (mockAxiosClient.request as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      createAxiosResponse(402, oversizedBody),
+    );
+
+    const error = await interceptor(
+      createAxiosError(402, createErrorConfig(), validPaymentRequired),
+    ).catch(caught => caught as Error);
+
+    expect(error).toBeInstanceOf(ResponseBodyTooLargeError);
+    expect(mockAxiosClient.request).toHaveBeenCalledTimes(1);
+    expect(mockClient.createPaymentPayload).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects an oversized recovery 402 response", async () => {
+    const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
+    const oversizedBody = "x".repeat(MAX_CONTROL_PLANE_RESPONSE_BYTES + 1);
+
+    (
+      MockX402HTTPClient.prototype.processPaymentResult as ReturnType<typeof vi.fn>
+    ).mockResolvedValueOnce({ recovered: true });
+    (mockAxiosClient.request as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(createAxiosResponse(402, validPaymentRequired))
+      .mockResolvedValueOnce(createAxiosResponse(402, oversizedBody));
+
+    const error = await interceptor(
+      createAxiosError(402, createErrorConfig(), validPaymentRequired),
+    ).catch(caught => caught as Error);
+
+    expect(error).toBeInstanceOf(ResponseBodyTooLargeError);
+    expect(mockAxiosClient.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects an oversized already-retried 402 error", async () => {
+    const oversizedBody = "x".repeat(MAX_CONTROL_PLANE_RESPONSE_BYTES + 1);
+    const error = await interceptor(
+      createAxiosError(402, createErrorConfig(true), oversizedBody),
+    ).catch(caught => caught as Error);
+
+    expect(error).toBeInstanceOf(ResponseBodyTooLargeError);
+    expect(mockAxiosClient.request).not.toHaveBeenCalled();
+  });
+
+  it("caps a 402 on the success interceptor", async () => {
+    const successHandler = (mockAxiosClient.interceptors.response.use as ReturnType<typeof vi.fn>)
+      .mock.calls[0][0];
+    const oversizedBody = "x".repeat(MAX_CONTROL_PLANE_RESPONSE_BYTES + 1);
+
+    expect(() => successHandler(createAxiosResponse(402, oversizedBody))).toThrow(
+      ResponseBodyTooLargeError,
+    );
   });
 
   it("should return immediately when hook retry succeeds with a non-402 status", async () => {
@@ -732,6 +993,105 @@ describe("wrapAxiosWithPayment()", () => {
 
     expect(result).toBe(retryResponse);
     expect(MockX402HTTPClient.prototype.processPaymentResult).toHaveBeenCalledTimes(2);
+  });
+  it.each([400, 500])(
+    "should fire payment response hooks when the paid retry is rejected with HTTP %i",
+    async status => {
+      const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
+      const paidError = createAxiosError(status, createErrorConfig(true), undefined, {
+        "payment-response": "settled",
+      });
+      (mockAxiosClient.request as ReturnType<typeof vi.fn>).mockRejectedValue(paidError);
+      (
+        MockX402HTTPClient.prototype.processPaymentResult as ReturnType<typeof vi.fn>
+      ).mockImplementation(
+        async (_payload: PaymentPayload, getHeader: (name: string) => string | undefined) => {
+          expect(getHeader("PAYMENT-RESPONSE")).toBe("settled");
+          return { recovered: false };
+        },
+      );
+
+      const error = createAxiosError(402, createErrorConfig(), validPaymentRequired);
+
+      await expect(interceptor(error)).rejects.toBe(paidError);
+      expect(MockX402HTTPClient.prototype.processPaymentResult).toHaveBeenCalledTimes(1);
+      expect(MockX402HTTPClient.prototype.processPaymentResult).toHaveBeenCalledWith(
+        validPaymentPayload,
+        expect.any(Function),
+        status,
+      );
+    },
+  );
+
+  it("should not fire payment response hooks when the paid retry fails without a response", async () => {
+    const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
+    const networkError = new AxiosError("Network Error", "ERR_NETWORK", createErrorConfig(true));
+    (mockAxiosClient.request as ReturnType<typeof vi.fn>).mockRejectedValue(networkError);
+
+    const error = createAxiosError(402, createErrorConfig(), validPaymentRequired);
+
+    await expect(interceptor(error)).rejects.toBe(networkError);
+    expect(MockX402HTTPClient.prototype.processPaymentResult).not.toHaveBeenCalled();
+  });
+
+  it("should recover after a paid retry rejected with an HTTP error", async () => {
+    const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
+    const paidError = createAxiosError(500, createErrorConfig(true));
+    const successResponse = createAxiosResponse(200, { data: "success" });
+    const freshPaymentPayload: PaymentPayload = {
+      ...validPaymentPayload,
+      payload: { signature: "0xfreshsignature" },
+    };
+
+    (mockClient.createPaymentPayload as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(validPaymentPayload)
+      .mockResolvedValueOnce(freshPaymentPayload);
+    (MockX402HTTPClient.prototype.processPaymentResult as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ recovered: true })
+      .mockResolvedValueOnce({ recovered: false });
+    (mockAxiosClient.request as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(paidError)
+      .mockResolvedValueOnce(successResponse);
+
+    const error = createAxiosError(402, createErrorConfig(), validPaymentRequired);
+    const result = await interceptor(error);
+
+    expect(result).toBe(successResponse);
+    expect(MockX402HTTPClient.prototype.processPaymentResult).toHaveBeenNthCalledWith(
+      1,
+      validPaymentPayload,
+      expect.any(Function),
+      500,
+    );
+    expect(MockX402HTTPClient.prototype.processPaymentResult).toHaveBeenNthCalledWith(
+      2,
+      freshPaymentPayload,
+      expect.any(Function),
+      200,
+    );
+  });
+
+  it("should fire hooks and rethrow when the recovery retry is rejected with an HTTP error", async () => {
+    const { x402HTTPClient: MockX402HTTPClient } = await import("@x402/core/client");
+    const paidError = createAxiosError(500, createErrorConfig(true));
+    const retryError = createAxiosError(400, createErrorConfig());
+
+    (MockX402HTTPClient.prototype.processPaymentResult as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ recovered: true })
+      .mockResolvedValueOnce({ recovered: false });
+    (mockAxiosClient.request as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(paidError)
+      .mockRejectedValueOnce(retryError);
+
+    const error = createAxiosError(402, createErrorConfig(), validPaymentRequired);
+
+    await expect(interceptor(error)).rejects.toBe(retryError);
+    expect(MockX402HTTPClient.prototype.processPaymentResult).toHaveBeenCalledTimes(2);
+    expect(MockX402HTTPClient.prototype.processPaymentResult).toHaveBeenLastCalledWith(
+      validPaymentPayload,
+      expect.any(Function),
+      400,
+    );
   });
 });
 

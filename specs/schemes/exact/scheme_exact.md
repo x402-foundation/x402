@@ -36,8 +36,8 @@ Each method MUST declare:
 
 Each method MUST satisfy:
 
-- **Transfer correctness**: settlement MUST produce exactly one identifiable transfer of `amount` of `asset` to `payTo`. Operations incidental to making that payment, such as fee payment or change outputs, do not disqualify it; a binding MAY constrain transaction structure further as sponsor policy.
-- **Facilitator safety**: where the facilitator sponsors the fee, no operation in the signed payment may debit the facilitator beyond that fee.
+- **Transfer correctness**: settlement MUST produce exactly one identifiable transfer of `amount` of `asset` to `payTo`. When the optional `extra.splits` extension is present (see Multi-Payee Splits below), this applies per payment leg: `payTo` receives the remainder and each split recipient its declared amount, each in a distinct transfer. Operations incidental to making that payment, such as fee payment or change outputs, do not disqualify it; a binding MAY constrain transaction structure further as sponsor policy.
+- **Facilitator safety**: where the facilitator sponsors the fee, no operation in the signed payment may debit the facilitator beyond that fee. The only exception is a cost the facilitator explicitly advertises that it covers and the binding bounds, such as sponsored recipient ATA rent on SVM (see Multi-Payee Splits below).
 - **Replay**: the network's own primitive is authoritative. A consumed primitive MUST produce a settlement failure, never a success.
 - **Duplicate delivery**: the network primitive prevents double-spend, not double-delivery. Where a resubmission is indistinguishable from the original, submission returns success to every caller and one payment yields several resources. Such methods MUST deduplicate settlements atomically across every process serving `/settle`, retaining each key until its payment can no longer land.
 
@@ -48,45 +48,36 @@ The client submits the payment itself and presents a proof of it; settle validat
 Each method MUST satisfy:
 
 - **Instrument and proof**: the payment instrument the client must satisfy MUST be advertised in the payment requirements — in a standard field where one applies, such as a per-payment recipient address in `payTo`, otherwise in `accepts[].extra` — together with its validity window. The proof artifact MUST be carried in `PaymentPayload.payload`. Self-verifying proofs — those checkable against the requirements without querying a node or indexer — SHOULD be preferred, since they remove a liveness and trust dependency from settle.
-- **Request binding**: a proof establishes that a payment happened, not that it was made for this request. Unbound, a proof is equally valid at any resource server sharing `payTo` whose amount it satisfies. A method MUST bind the payment to the requirements by one of: an instrument unique to this request; a server-issued nonce carried in the payment; a payer signature over the requirements; or a payee commitment to the requirements embedded in the instrument. Binding also keeps deduplication within a single facilitator: a bound proof can only be replayed against the request it was bound to, so the settling facilitator needs no store beyond its own, whereas an unbound proof would have to be checked against a store shared by every facilitator serving that `payTo`.
+- **Request binding**: a proof establishes that a payment happened, not that it was made for this request. Unbound, a proof is equally valid at any resource server sharing `payTo` whose amount it satisfies. A method MUST bind the payment to the requirements by one of: an instrument unique to this request; a server-issued nonce carried in the payment; a payer signature over the requirements; or a payee commitment to the requirements embedded in the instrument. A binding unique to a single request (such as a per-request instrument or unique server-issued nonce) also keeps deduplication within a single facilitator: the proof can only be replayed against that request, so the settling facilitator needs no store beyond its own. A binding over payment terms or request content alone still requires every facilitator serving that `payTo` to share a consumption store (in practice, using one facilitator per `payTo`).
 - **Single-use claim**: a proof MUST be claimed atomically before the resource executes; of two concurrent presentations, exactly one MUST succeed. Methods MUST define a canonical consumption key for the payment, formed as a CAIP-2 network identifier joined to the network's canonical payment identifier (a transaction hash, a payment hash, or equivalent).
 - **Retention bound**: a consumed proof MUST be recorded for as long as it stays presentable. An expiring instrument bounds this; where a proof stays presentable indefinitely, the method MUST declare a maximum proof age, or retention is unbounded.
 - **Amount acceptance**: acceptance follows the amount semantics of `exact`. Because the client controls the amount it sends, methods MUST state how a non-conforming payment, below or above the required amount, is handled, including whether and by what path it is returned.
 - **Finality**: declare the observable event that makes a payment final and which party owns confirmation-depth policy. Where settlement completes in more than one stage, declare which stage is the finality boundary. While that condition is unmet but still reachable, settle MUST NOT consume the proof or deliver the resource, and MUST return an error naming the unmet condition; any in-flight claim held for that attempt MUST be released before returning, and an attempt terminating abnormally MUST NOT leave a proof claimed indefinitely.
 - **Failure disposition**: where the finality condition can no longer be met, methods MUST state whether the payment is returned to the payer and by what path. Clients MUST NOT assume a return path exists.
 
-## Critical Validation Requirements
+`transaction-proof` ([`scheme_exact_transaction_proof.md`](./scheme_exact_transaction_proof.md)) is a network-agnostic method in this family.
 
-While implementation details vary by network, facilitators MUST enforce security constraints that prevent sponsorship abuse. Examples include:
+## Multi-Payee Splits (Optional)
 
-### SVM
+The `exact` scheme MAY carry an optional `extra.splits` array that distributes a single client payment across the primary recipient (`payTo`) and one or more additional recipients in the same atomic settlement. This enables platform fees, revenue sharing, referral commissions, and fee-payer cost recovery without multiple round-trips or separate transactions.
 
-- Fee payer safety: the fee payer MUST NOT appear as an account in sensitive instructions or be the transfer authority/source.
-- Destination correctness: the receiver MUST match the `payTo` derived destination for the specified `asset`.
-- Amount exactness: the transferred amount MUST equal `maxAmountRequired`.
+The extension is network-agnostic in shape but network-specific in encoding and verification. Common rules across networks:
 
-### Stellar
+- Each split entry declares an absolute `amount` in base units of the same `asset` (not a percentage or basis points). It MUST be a positive integer within the asset's base-unit range on that network.
+- The primary recipient (`payTo`) receives the remainder: `amount − Σ splits[].amount`. This remainder MUST be greater than zero; requirements that consume the entire amount with splits MUST be rejected.
+- Each payment leg (primary plus each split) MUST be settled to its declared recipient, and a verifier MUST match each leg to a distinct on-chain transfer. Split legs MUST settle for exactly their declared amount. The primary leg MUST settle for at least the remainder, keeping whatever overpayment tolerance the network binding allows for a single-payee payment, so any excess goes to `payTo` and never to a split recipient.
+- Clients MUST validate the split schema and amount semantics before signing. Clients SHOULD accept valid split terms without a separate split-specific approval step. Applications MAY screen recipients, amounts, and labels through their existing before-payment policy hooks, as for the primary `payTo`. Any displayed label MUST appear alongside the recipient address rather than in place of it.
+- Split support is an advertised facilitator capability, not an unadvertised local policy. A facilitator MUST announce the maximum number of splits it accepts (and any related sponsorship, such as recipient account creation) in the `extra` of the matching `kinds[]` entry of its `/supported` response; absent advertisement means no support. Resource servers MUST NOT issue requirements exceeding what the selected facilitator advertises.
 
-- Facilitator safety: the facilitator's address MUST NOT appear as transaction source, operation source, transfer `from` address, or in authorization entries.
-- Authorization integrity: auth entries MUST use address-based credentials only, either `sorobanCredentialsAddress` or `sorobanCredentialsAddressV2` (CAP-71). It MUST NOT contain sub-invocations, and expiration MUST NOT exceed `currentLedger + ceil(maxTimeoutSeconds / estimatedLedgerSeconds)` (fallback to `5` seconds).
-- Transfer correctness: `to` MUST equal `payTo` and `amount` MUST equal `requirements.amount` exactly.
-- Simulation verification: MUST emit events showing only the expected balance changes (recipient increase, payer decrease) for `requirements.amount`—no other balance changes allowed.
+When `extra.splits` is absent or empty, the scheme behaves as a single-payee `exact` payment. Networks that do not implement the extension MUST reject requirements that carry a non-empty `splits` array rather than silently ignoring it (which would misdirect the merchant's expected distribution).
 
-### TON
+Solana defines the full schema, transaction structure, ATA-creation authorization, and verification rules for this extension in `scheme_exact_svm.md` (§5). Other networks MAY specify their own encoding of the same model.
 
-- Transfer correctness: exactly 1 `jetton_transfer` with destination equal to `payTo` and amount equal to `requirements.amount` exactly.
-- Signature validity: Ed25519 signature MUST verify against a public key derived from the BoC's `stateInit` (seqno == 0) or from the on-chain `get_public_key` getter (seqno > 0). Only `internal_signed` (0x73696e74) opcode is supported in the current gasless flow.
-- Wallet code validity: contract code MUST match a known W5 wallet contract, using `stateInit` for `nonexist`/`uninit` wallets and on-chain code for `active` wallets.
-- Replay protection: seqno MUST be strictly equal to on-chain value; duplicate `settlementBoc` submissions rejected via BoC hash dedup.
-- Simulation verification: SHOULD simulate via emulation during `/verify` to confirm expected balance changes.
+## Version History
 
-### Starknet
-
-- Facilitator safety: the submitting executor MUST come from facilitator configuration, never client input, and MUST NOT be the payer or the recipient.
-- Transfer correctness: the signed SNIP-9 OutsideExecution MUST contain exactly one call — `transfer` on `requirements.asset` with calldata `[payTo, amount_low, amount_high]` — and the u256 amount MUST equal `requirements.amount` exactly.
-- Signature validity: the SNIP-12 hash MUST be computed from the facilitator's own canonical reconstruction of the typed data and validate via SNIP-6 `is_valid_signature`.
-- Caller binding and expiry: `Caller` MUST equal `extra.feePayer` — the required sponsor address the facilitator announces via `/supported` and the resource server puts in the requirements; `Execute Before` MUST cover the advertised `maxTimeoutSeconds` window (within a skew margin) at verification, with a minimum remaining window at settlement.
-- Replay protection: the SNIP-9 nonce MUST be unused at verification; it is consumed on-chain at execution.
-- Simulation verification: MUST simulate the settlement and fail closed unless it shows exactly one asset `Transfer` from payer to `payTo` for the exact amount.
-
-Network-specific rules are in per-network documents: `scheme_exact_svm.md` (Solana), `scheme_exact_stellar.md` (Stellar), `scheme_exact_evm.md` (EVM), `scheme_exact_sui.md` (SUI), `scheme_exact_ton.md` (TON), `scheme_exact_starknet.md` (Starknet).
+| Version | Date       | Changes                                                                                              | Authors                |
+| ------- | ---------- | ---------------------------------------------------------------------------------------------------- | ---------------------- |
+| v1.3    | 2026-10-26 | Multi-payee splits ([#3221](https://github.com/x402-foundation/x402/pull/3221))                       | @lgalabru @phdargen    |
+| v1.2    | 2026-09-02 | Asset transfer method families ([#3145](https://github.com/x402-foundation/x402/pull/3145))           | @IkerAlus              |
+| v1.1    | 2026-08-25 | `authorization` and `upfront` payment flows ([#3240](https://github.com/x402-foundation/x402/pull/3240)) | @phdargen              |
+| v1.0    | 2025-02-22 | Initial scheme ([#1](https://github.com/x402-foundation/x402/pull/1))                                 | @erikreppel-cb         |

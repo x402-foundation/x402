@@ -29,6 +29,94 @@ import {
 } from "../types";
 import { extractPaymentResponseFromMeta } from "../utils";
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+const DEFAULT_PROBE_TIMEOUT_SECONDS = 300;
+const DEFAULT_ACCEPT_TIMEOUT_SECONDS = 300;
+const DEFAULT_MAX_REQUEST_TIMEOUT_SECONDS = 600;
+
+/**
+ * Normalizes client maxRequestTimeoutSeconds (default 600).
+ *
+ * @param explicit - Constructor option
+ * @returns Cap in seconds
+ */
+function resolveMaxRequestTimeoutSeconds(explicit: number | undefined): number {
+  if (explicit === undefined) {
+    return DEFAULT_MAX_REQUEST_TIMEOUT_SECONDS;
+  }
+  if (!Number.isFinite(explicit) || explicit <= 0) {
+    throw new Error(
+      `maxRequestTimeoutSeconds must be a positive finite number, got ${explicit}`,
+    );
+  }
+  return explicit;
+}
+
+/**
+ * Accept maxTimeoutSeconds when valid, else 300.
+ *
+ * @param maxTimeoutSeconds - From payment accept
+ * @returns Timeout in seconds
+ */
+function effectiveAcceptTimeoutSeconds(maxTimeoutSeconds: number | undefined): number {
+  if (
+    maxTimeoutSeconds !== undefined &&
+    Number.isFinite(maxTimeoutSeconds) &&
+    maxTimeoutSeconds > 0
+  ) {
+    return maxTimeoutSeconds;
+  }
+  return DEFAULT_ACCEPT_TIMEOUT_SECONDS;
+}
+
+/**
+ * Converts seconds to milliseconds capped for timer safety.
+ *
+ * @param seconds - Duration in seconds
+ * @returns Milliseconds
+ */
+function clampTimeoutMs(seconds: number): number {
+  const ms = Math.floor(seconds * 1000);
+  return Math.min(ms, MAX_TIMEOUT_MS);
+}
+
+/**
+ * Probe call timeout in milliseconds.
+ *
+ * @param perCallTimeoutMs - Explicit callTool timeout override
+ * @param capSeconds - Client maxRequestTimeoutSeconds
+ * @returns Milliseconds for MCP SDK
+ */
+function probeTimeoutMs(
+  perCallTimeoutMs: number | undefined,
+  capSeconds: number,
+): number {
+  if (perCallTimeoutMs !== undefined) {
+    return perCallTimeoutMs;
+  }
+  return clampTimeoutMs(Math.min(DEFAULT_PROBE_TIMEOUT_SECONDS, capSeconds));
+}
+
+/**
+ * Paid retry timeout in milliseconds.
+ *
+ * @param perCallTimeoutMs - Explicit callTool timeout override
+ * @param maxTimeoutSeconds - From signed accept
+ * @param capSeconds - Client maxRequestTimeoutSeconds
+ * @returns Milliseconds for MCP SDK
+ */
+function paidTimeoutMs(
+  perCallTimeoutMs: number | undefined,
+  maxTimeoutSeconds: number | undefined,
+  capSeconds: number,
+): number {
+  if (perCallTimeoutMs !== undefined) {
+    return perCallTimeoutMs;
+  }
+  const acceptSeconds = effectiveAcceptTimeoutSeconds(maxTimeoutSeconds);
+  return clampTimeoutMs(Math.min(acceptSeconds, capSeconds));
+}
+
 // ============================================================================
 // MCP SDK Result Types
 // ============================================================================
@@ -115,6 +203,8 @@ export interface x402MCPToolCallResult {
   content: MCPContentItem[];
   /** Whether the tool returned an error */
   isError?: boolean;
+  /** Structured tool output, forwarded from the MCP SDK when present */
+  structuredContent?: Record<string, unknown>;
   /** Payment settlement response if payment was made */
   paymentResponse?: SettleResponse;
   /** Whether payment was required and submitted */
@@ -172,7 +262,9 @@ export interface x402MCPToolCallResult {
 export class x402MCPClient {
   private readonly mcpClient: Client;
   private readonly _paymentClient: x402Client;
-  private readonly options: Required<x402MCPClientOptions>;
+  private readonly options: Required<Omit<x402MCPClientOptions, "maxRequestTimeoutSeconds">> & {
+    maxRequestTimeoutSeconds: number;
+  };
   private readonly paymentRequiredHooks: PaymentRequiredHook[] = [];
   private readonly beforePaymentHooks: BeforePaymentHook[] = [];
   private readonly afterPaymentHooks: AfterPaymentHook[] = [];
@@ -194,6 +286,9 @@ export class x402MCPClient {
     this.options = {
       autoPayment: options.autoPayment ?? true,
       onPaymentRequested: options.onPaymentRequested ?? (() => true),
+      maxRequestTimeoutSeconds: resolveMaxRequestTimeoutSeconds(
+        options.maxRequestTimeoutSeconds,
+      ),
     };
   }
 
@@ -458,7 +553,7 @@ export class x402MCPClient {
    * @param name - The name of the tool to call
    * @param args - Arguments to pass to the tool
    * @param options - Optional MCP request options (timeout, signal, etc.)
-   * @param options.timeout - Request timeout in milliseconds (default: 60000)
+   * @param options.timeout - Request timeout in milliseconds (overrides accept `maxTimeoutSeconds`)
    * @param options.signal - AbortSignal for cancellation
    * @param options.resetTimeoutOnProgress - If true, progress notifications reset the timeout
    * @returns The tool result with payment metadata
@@ -471,6 +566,12 @@ export class x402MCPClient {
     args: Record<string, unknown> = {},
     options?: { timeout?: number; signal?: AbortSignal; resetTimeoutOnProgress?: boolean },
   ): Promise<x402MCPToolCallResult> {
+    const capSeconds = this.options.maxRequestTimeoutSeconds;
+    const probeOptions = {
+      ...options,
+      timeout: probeTimeoutMs(options?.timeout, capSeconds),
+    };
+
     // First attempt without payment
     let result: MCPCallToolResult;
     let paymentRequired: PaymentRequired | null = null;
@@ -479,7 +580,7 @@ export class x402MCPClient {
       const rawResult = await this.mcpClient.callTool(
         { name, arguments: args },
         undefined,
-        options,
+        probeOptions,
       );
 
       if (!isMCPCallToolResult(rawResult)) {
@@ -505,6 +606,7 @@ export class x402MCPClient {
       return {
         content: result.content,
         isError: result.isError,
+        structuredContent: result.structuredContent,
         paymentMade: false,
       };
     }
@@ -525,7 +627,7 @@ export class x402MCPClient {
         }
         if (hookResult.payment) {
           // Use the hook-provided payment
-          return this.callToolWithPayment(name, args, hookResult.payment, options);
+          return this.callToolWithPayment(name, args, hookResult.payment, options, paymentRequired);
         }
       }
     }
@@ -564,7 +666,7 @@ export class x402MCPClient {
     const paymentPayload = await this._paymentClient.createPaymentPayload(paymentRequired);
 
     // Retry with payment
-    return this.callToolWithPayment(name, args, paymentPayload, options);
+    return this.callToolWithPayment(name, args, paymentPayload, options, paymentRequired);
   }
 
   /**
@@ -577,9 +679,10 @@ export class x402MCPClient {
    * @param args - Arguments to pass to the tool
    * @param paymentPayload - The payment payload to include
    * @param options - Optional MCP request options (timeout, signal, etc.)
-   * @param options.timeout - Request timeout in milliseconds (default: 60000)
+   * @param options.timeout - Request timeout in milliseconds (overrides accept `maxTimeoutSeconds`)
    * @param options.signal - AbortSignal for cancellation
    * @param options.resetTimeoutOnProgress - If true, progress notifications reset the timeout
+   * @param approvedPaymentRequired - Offer already approved for this payload. A corrective retry signs this offer. When omitted, the payload's accepted requirements are used.
    * @returns The tool result with payment metadata
    */
   async callToolWithPayment(
@@ -587,7 +690,17 @@ export class x402MCPClient {
     args: Record<string, unknown>,
     paymentPayload: PaymentPayload,
     options?: { timeout?: number; signal?: AbortSignal; resetTimeoutOnProgress?: boolean },
+    approvedPaymentRequired?: PaymentRequired,
   ): Promise<x402MCPToolCallResult> {
+    const paidOptions = {
+      ...options,
+      timeout: paidTimeoutMs(
+        options?.timeout,
+        paymentPayload.accepted?.maxTimeoutSeconds,
+        this.options.maxRequestTimeoutSeconds,
+      ),
+    };
+
     // Build the call parameters with payment metadata
     // Note: The MCP SDK's callTool accepts _meta but the types don't always expose it
     const callParams = {
@@ -599,7 +712,7 @@ export class x402MCPClient {
     };
 
     // Call with payment in _meta
-    const result = await this.mcpClient.callTool(callParams, undefined, options);
+    const result = await this.mcpClient.callTool(callParams, undefined, paidOptions);
 
     // Validate result structure
     if (!isMCPCallToolResult(result)) {
@@ -631,50 +744,47 @@ export class x402MCPClient {
       ? await this._paymentClient.handlePaymentResponse({
         paymentPayload,
         requirements: paymentPayload.accepted,
+        delivered: !result.isError,
         ...(paymentResponse ? { settleResponse: paymentResponse } : {}),
         ...(paymentRequired ? { paymentRequired } : {}),
       })
       : undefined;
 
-    // A paid attempt can return a corrective 402. Scheme hooks recover local
-    // state from it, then we retry once with a fresh payload from that response.
-    // Corrective terms (amount/asset/payTo) are server-controlled — re-run the
-    // same approval / abort gates used for the first payment before signing again.
     if (recoveryResult?.recovered && paymentRequired) {
-      const correctiveRequiredContext: PaymentRequiredContext = {
+      const approvedRequired: PaymentRequired = approvedPaymentRequired ?? {
+        x402Version: paymentPayload.x402Version,
+        accepts: [paymentPayload.accepted],
+        resource: paymentPayload.resource ?? { url: "" },
+        ...(paymentPayload.extensions ? { extensions: paymentPayload.extensions } : {}),
+      };
+      const approvedContext: PaymentRequiredContext = {
         toolName: name,
         arguments: args,
-        paymentRequired,
+        paymentRequired: approvedRequired,
       };
-      let correctivePayload: PaymentPayload | undefined;
+      let retryPayload: PaymentPayload | undefined;
       for (const hook of this.paymentRequiredHooks) {
-        const hookResult = await hook(correctiveRequiredContext);
+        const hookResult = await hook(approvedContext);
         if (hookResult?.abort) {
           throw new Error("Payment aborted by hook");
         }
         if (hookResult?.payment) {
-          correctivePayload = hookResult.payment;
+          retryPayload = hookResult.payment;
           break;
         }
       }
-      if (!correctivePayload) {
-        const correctiveRequestedContext: PaymentRequestedContext = {
-          toolName: name,
-          arguments: args,
-          paymentRequired,
-        };
-        const correctiveApproved =
-          await this.options.onPaymentRequested(correctiveRequestedContext);
-        if (!correctiveApproved) {
+      if (!retryPayload) {
+        const approved = await this.options.onPaymentRequested(approvedContext);
+        if (!approved) {
           throw new Error("Payment request denied");
         }
         for (const hook of this.beforePaymentHooks) {
-          await hook(correctiveRequestedContext);
+          await hook(approvedContext);
         }
-        correctivePayload = await this._paymentClient.createPaymentPayload(paymentRequired);
+        retryPayload = await this._paymentClient.createPaymentPayload(approvedRequired);
       }
 
-      const freshPayload = correctivePayload;
+      const freshPayload = retryPayload;
       const retryCallParams = {
         name,
         arguments: args,
@@ -682,7 +792,15 @@ export class x402MCPClient {
           [MCP_PAYMENT_META_KEY]: freshPayload,
         },
       };
-      const retryResult = await this.mcpClient.callTool(retryCallParams, undefined, options);
+      const retryPaidOptions = {
+        ...options,
+        timeout: paidTimeoutMs(
+          options?.timeout,
+          freshPayload.accepted?.maxTimeoutSeconds,
+          this.options.maxRequestTimeoutSeconds,
+        ),
+      };
+      const retryResult = await this.mcpClient.callTool(retryCallParams, undefined, retryPaidOptions);
 
       if (!isMCPCallToolResult(retryResult)) {
         throw new Error("Invalid MCP tool result: missing content array");
@@ -709,6 +827,7 @@ export class x402MCPClient {
         await this._paymentClient.handlePaymentResponse({
           paymentPayload: freshPayload,
           requirements: freshPayload.accepted,
+          delivered: !retryResult.isError,
           ...(retryPaymentResponse ? { settleResponse: retryPaymentResponse } : {}),
           ...(retryCorrectivePaymentRequired
             ? { paymentRequired: retryCorrectivePaymentRequired }
@@ -719,6 +838,7 @@ export class x402MCPClient {
       return {
         content: retryResult.content,
         isError: retryResult.isError,
+        structuredContent: retryResult.structuredContent,
         paymentResponse: retryPaymentResponse ?? undefined,
         paymentMade: true,
       };
@@ -728,6 +848,7 @@ export class x402MCPClient {
     return {
       content: result.content,
       isError: result.isError,
+      structuredContent: result.structuredContent,
       paymentResponse: paymentResponse ?? undefined,
       paymentMade: true,
     };

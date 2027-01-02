@@ -221,6 +221,7 @@ class x402HTTPResourceServer(x402HTTPServerBase):
             context: Optional HTTP request context for route config lookup and hooks.
             settlement_overrides: Optional overrides (e.g. ``{"amount": "1000"}``
                 for partial settlement with the *upto* scheme).
+            transport_context: Explicit transport for hooks. Takes precedence over context.
             before_handler_settlement: Before-handler settle from process_http_request.
             phase: Explicit settle phase; omit to derive from the payment flow.
 
@@ -239,6 +240,8 @@ class x402HTTPResourceServer(x402HTTPServerBase):
         effective_requirements = self._apply_settlement_overrides(
             requirements, settlement_overrides
         )
+        if transport_context is None and context is not None:
+            transport_context = HTTPTransportContext(request=context)
         resolved_phase: SettlePhase = phase or "after-handler"
         try:
             settle_response = await self._server.settle_payment(
@@ -323,7 +326,11 @@ class x402HTTPResourceServer(x402HTTPServerBase):
         Awaits settlement_failed_response_body hook if it returns a coroutine.
         """
         settlement_headers = failure.headers
-        route_match = self._get_route_config(context.path, context.method) if context else None
+        route_match = (
+            self._get_route_config(context.path, context.method, context.decoded_path)
+            if context
+            else None
+        )
         route_config = route_match[0] if route_match else None
 
         custom_body = None

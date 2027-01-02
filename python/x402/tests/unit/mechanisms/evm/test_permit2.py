@@ -6,14 +6,28 @@ import time
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+import requests
+from web3.exceptions import (
+    BadFunctionCallOutput,
+    ContractCustomError,
+    ContractLogicError,
+    ContractPanicError,
+    Web3RPCError,
+)
+
+from x402.extensions.eip2612_gas_sponsoring import EIP2612_GAS_SPONSORING_KEY
+from x402.mechanisms.evm.asset_cache import reset_asset_contract_cache
 from x402.mechanisms.evm.constants import (
     ERR_ASSET_NOT_DEPLOYED_CONTRACT,
     ERR_ERC20_APPROVAL_BROADCAST_FAILED,
     ERR_INSUFFICIENT_BALANCE,
+    ERR_INVALID_PAYLOAD,
     ERR_NETWORK_MISMATCH,
     ERR_PERMIT2_ALLOWANCE_REQUIRED,
     ERR_PERMIT2_AMOUNT_MISMATCH,
     ERR_PERMIT2_DEADLINE_EXPIRED,
+    ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE,
     ERR_PERMIT2_INVALID_SIGNATURE,
     ERR_PERMIT2_INVALID_SPENDER,
     ERR_PERMIT2_NOT_YET_VALID,
@@ -22,6 +36,7 @@ from x402.mechanisms.evm.constants import (
     ERR_SETTLEMENT_PENDING,
     ERR_TRANSACTION_FAILED,
     ERR_UNSUPPORTED_SCHEME,
+    PERMIT2_ADDRESS,
     X402_EXACT_PERMIT2_PROXY_ADDRESS,
 )
 from x402.mechanisms.evm.exact import ExactEvmClientScheme, ExactEvmFacilitatorScheme
@@ -126,6 +141,40 @@ def make_requirements(
     )
 
 
+_MISSING = object()
+
+# (path, value): set the field at `path` in the payload dict; _MISSING deletes it.
+MALFORMED_PERMIT2_PAYLOADS = [
+    pytest.param(("permit2Authorization",), "oops", id="authorization_not_object"),
+    pytest.param(("permit2Authorization", "permitted"), None, id="permitted_not_object"),
+    pytest.param(("permit2Authorization", "witness"), [], id="witness_not_object"),
+    pytest.param(("permit2Authorization", "from"), 123, id="from_not_string"),
+    pytest.param(("permit2Authorization", "spender"), _MISSING, id="spender_missing"),
+    pytest.param(("permit2Authorization", "permitted", "token"), None, id="token_not_string"),
+    pytest.param(("permit2Authorization", "witness", "to"), 123, id="witness_to_not_string"),
+    pytest.param(("permit2Authorization", "nonce"), "abc", id="nonce_not_numeric"),
+    pytest.param(("permit2Authorization", "nonce"), str(2**256), id="nonce_above_uint256"),
+    pytest.param(("permit2Authorization", "deadline"), _MISSING, id="deadline_missing"),
+    pytest.param(("permit2Authorization", "deadline"), "1" * 5000, id="deadline_over_digit_limit"),
+    pytest.param(("permit2Authorization", "permitted", "amount"), "-1", id="amount_negative"),
+    pytest.param(("permit2Authorization", "permitted", "amount"), 1000, id="amount_json_number"),
+    pytest.param(("permit2Authorization", "witness", "validAfter"), [], id="valid_after_list"),
+    pytest.param(("signature",), 123, id="signature_not_string"),
+]
+
+
+def make_malformed_payload(path: tuple[str, ...], value: Any) -> PaymentPayload:
+    payload_dict = make_permit2_payload_dict()
+    target = payload_dict
+    for key in path[:-1]:
+        target = target[key]
+    if value is _MISSING:
+        del target[path[-1]]
+    else:
+        target[path[-1]] = value
+    return make_payment_payload(payload_dict=payload_dict)
+
+
 class MockFacilitatorSigner:
     """Mock signer for permit2 facilitator tests."""
 
@@ -185,6 +234,51 @@ class MockFacilitatorSigner:
         if address.lower() == TOKEN_ADDRESS.lower():
             return b"\x60"
         return b""
+
+
+class _CountingAssetCodeSigner(MockFacilitatorSigner):
+    """Counts get_code calls for the payment token."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.asset_get_code_calls = 0
+
+    def get_code(self, address: str) -> bytes:
+        if address.lower() == TOKEN_ADDRESS.lower():
+            self.asset_get_code_calls += 1
+        return super().get_code(address)
+
+
+class _PayerCodeFailingSigner(MockFacilitatorSigner):
+    """Fails get_code for the payer, the way an overloaded RPC node fails a single call."""
+
+    def get_code(self, address: str) -> bytes:
+        if address.lower() == PAYER.lower():
+            raise ConnectionError("HTTP request failed. Status: 503")
+        return super().get_code(address)
+
+
+class _ContractPayerSigner(MockFacilitatorSigner):
+    """Payer is a deployed contract whose isValidSignature call raises ``is_valid_signature_error``.
+
+    Also counts get_code calls for the payer.
+    """
+
+    def __init__(self, *args, is_valid_signature_error: Exception | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._is_valid_signature_error = is_valid_signature_error
+        self.payer_get_code_calls = 0
+
+    def read_contract(self, address: str, abi: list[dict], function_name: str, *args) -> Any:
+        if function_name == "isValidSignature" and self._is_valid_signature_error:
+            raise self._is_valid_signature_error
+        return super().read_contract(address, abi, function_name, *args)
+
+    def get_code(self, address: str) -> bytes:
+        if address.lower() == PAYER.lower():
+            self.payer_get_code_calls += 1
+            return b"\x60"
+        return super().get_code(address)
 
 
 class _ReceiptTimeoutSigner(MockFacilitatorSigner):
@@ -302,6 +396,17 @@ class TestVerifyPermit2:
         assert result.is_valid is False
         assert result.invalid_reason == ERR_PERMIT2_INVALID_SPENDER
 
+    def test_verify_invalid_spender_does_not_check_asset_contract(self):
+        reset_asset_contract_cache()
+        signer = _CountingAssetCodeSigner()
+        facilitator = ExactEvmFacilitatorScheme(signer)
+        auth = make_permit2_authorization(spender="0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
+        payload = make_payment_payload(payload_dict=make_permit2_payload_dict(auth))
+        result = facilitator.verify(payload, make_requirements())
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_PERMIT2_INVALID_SPENDER
+        assert signer.asset_get_code_calls == 0
+
     def test_verify_rejects_recipient_mismatch(self):
         facilitator = self._make_facilitator()
         wrong_recipient = "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
@@ -329,6 +434,18 @@ class TestVerifyPermit2:
         result = facilitator.verify(payload, requirements)
         assert result.is_valid is False
         assert result.invalid_reason == ERR_PERMIT2_NOT_YET_VALID
+
+    @pytest.mark.parametrize(
+        "amount",
+        ["1e4", "10000.0", "0x2710", "0.01", "1_000", "+1000", " 1000 "],
+    )
+    def test_rejects_non_canonical_required_amount(self, amount: str):
+        facilitator = self._make_facilitator()
+
+        result = facilitator.verify(make_payment_payload(), make_requirements(amount=amount))
+
+        assert result.is_valid is False
+        assert result.invalid_reason == "invalid_exact_evm_required_amount"
 
     def test_verify_rejects_amount_mismatch(self):
         facilitator = self._make_facilitator()
@@ -389,17 +506,93 @@ class TestVerifyPermit2:
         assert result.is_valid is False
         assert result.invalid_reason == ERR_INSUFFICIENT_BALANCE
 
+    def test_verify_reports_failed_payer_code_lookup(self):
+        # A failed payer code lookup decided nothing about the signature
+        facilitator = ExactEvmFacilitatorScheme(_PayerCodeFailingSigner())
+        result = self._verify(facilitator)
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE
+        assert result.invalid_message == "payer signature lookup failed"
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ConnectionError("HTTP request failed. Status: 503"),
+            requests.exceptions.HTTPError("429 Client Error: Too Many Requests"),
+            requests.exceptions.HTTPError("502 Server Error: upstream said execution reverted"),
+            Web3RPCError("{'code': -32005, 'message': 'rate limit exceeded'}"),
+        ],
+    )
+    def test_verify_reports_unavailable_is_valid_signature_call(self, error):
+        # An isValidSignature call that gets no contract answer is an RPC failure, whatever its text
+        signer = _ContractPayerSigner(is_valid_signature_error=error)
+        result = self._verify(ExactEvmFacilitatorScheme(signer))
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE
+        assert result.invalid_message == "payer signature lookup failed"
+        assert signer.payer_get_code_calls == 1
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            Exception("execution reverted"),
+            # The exceptions web3 raises when the wallet answers; only the first mentions a revert
+            ContractLogicError("execution reverted: bad signature", data="0x08c379a0"),
+            ContractCustomError("0x8baa579f", data="0x8baa579f"),
+            ContractPanicError(
+                "Panic error 0x01: Assert evaluates to false.",
+                data="0x4e487b71" + "00" * 31 + "01",
+            ),
+            BadFunctionCallOutput(
+                "Could not transact with/call contract function, is contract deployed "
+                "correctly and chain synced?"
+            ),
+        ],
+    )
+    def test_verify_rejects_contract_answer_from_is_valid_signature(self, error):
+        signer = _ContractPayerSigner(is_valid_signature_error=error)
+        result = self._verify(ExactEvmFacilitatorScheme(signer))
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_PERMIT2_INVALID_SIGNATURE
+
     def test_verify_rejects_eoa_asset(self):
-        # Asset address with no bytecode must be rejected before signature checks.
+        # Asset address with no bytecode must be rejected after signature work.
         # The mock returns non-empty code for TOKEN_ADDRESS by default; override to EOA.
+        # Other tests share TOKEN_ADDRESS but model it as deployed, and positive asset checks are
+        # cached process-wide, so drop those entries to force a real get_code here.
+        reset_asset_contract_cache()
+
         class _EOAAssetSigner(MockFacilitatorSigner):
             def get_code(self, address: str) -> bytes:
                 return b""  # all addresses, including token, are EOAs
 
         facilitator = ExactEvmFacilitatorScheme(_EOAAssetSigner())
-        result = self._verify(facilitator)
+        with patch(
+            "x402.mechanisms.evm.exact.permit2_utils._verify_permit2_signature",
+            return_value=True,
+        ):
+            result = self._verify(facilitator)
         assert result.is_valid is False
         assert result.invalid_reason == ERR_ASSET_NOT_DEPLOYED_CONTRACT
+
+    @pytest.mark.parametrize(("path", "value"), MALFORMED_PERMIT2_PAYLOADS)
+    def test_verify_rejects_malformed_payload(self, path, value):
+        facilitator = self._make_facilitator()
+
+        result = facilitator.verify(make_malformed_payload(path, value), make_requirements())
+
+        assert result.is_valid is False
+        assert result.invalid_reason == ERR_INVALID_PAYLOAD
+        assert result.invalid_message.startswith(f"{'.'.join(path)} must be ")
+
+    def test_verify_malformed_payload_reports_payer(self):
+        facilitator = self._make_facilitator()
+        payload = make_malformed_payload(("permit2Authorization", "deadline"), "abc")
+
+        result = facilitator.verify(payload, make_requirements())
+
+        assert result.invalid_reason == ERR_INVALID_PAYLOAD
+        assert result.payer == PAYER
 
 
 # ============================================================================
@@ -445,6 +638,18 @@ class TestSettlePermit2:
         assert result.success is True
         assert result.transaction is not None
         assert len(result.transaction) > 0
+
+    @pytest.mark.parametrize(
+        "amount",
+        ["1e4", "10000.0", "0x2710", "0.01", "1_000", "+1000", " 1000 "],
+    )
+    def test_settle_rejects_non_canonical_required_amount(self, amount: str):
+        facilitator = self._make_facilitator()
+
+        result = facilitator.settle(make_payment_payload(), make_requirements(amount=amount))
+
+        assert result.success is False
+        assert result.error_reason == "invalid_exact_evm_required_amount"
 
     def test_settle_fails_if_verify_fails(self):
         facilitator = self._make_facilitator(allowance=0)
@@ -719,6 +924,19 @@ class TestSettlePermit2:
         assert result.error_reason == ERR_SETTLEMENT_PENDING
         assert result.transaction == settle_hash
 
+    @pytest.mark.parametrize(("path", "value"), MALFORMED_PERMIT2_PAYLOADS)
+    def test_settle_rejects_malformed_payload(self, path, value):
+        signer = MockFacilitatorSigner()
+        facilitator = ExactEvmFacilitatorScheme(signer)
+
+        result = facilitator.settle(make_malformed_payload(path, value), make_requirements())
+
+        assert result.success is False
+        assert result.error_reason == ERR_INVALID_PAYLOAD
+        assert result.error_message.startswith(f"{'.'.join(path)} must be ")
+        assert result.network == NETWORK
+        assert signer.write_calls == []
+
 
 # ============================================================================
 # Client routing tests
@@ -779,7 +997,7 @@ class TestClientPermit2Routing:
         assert "nonce" in p2
         assert "deadline" in p2
         assert "permitted" in p2
-        assert p2["permitted"]["token"] == "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+        assert p2["permitted"]["token"] == TOKEN_ADDRESS
         assert p2["permitted"]["amount"] == AMOUNT
 
 
@@ -892,3 +1110,80 @@ class TestVerifyPermit2WithExtensions:
 
         assert result.is_valid is False
         assert "spender_not_permit2" in result.invalid_reason
+
+
+def _eip2612_extension(signature: str) -> dict[str, Any]:
+    now = int(time.time())
+    return {
+        EIP2612_GAS_SPONSORING_KEY: {
+            "info": {
+                "from": PAYER,
+                "asset": TOKEN_ADDRESS,
+                "spender": PERMIT2_ADDRESS,
+                "amount": str(2**256 - 1),
+                "nonce": "0",
+                "deadline": str(now + 3600),
+                "signature": signature,
+                "version": "1",
+            }
+        }
+    }
+
+
+def _permit2612_components(call_args: tuple[Any, ...]) -> tuple[bytes, bytes, int]:
+    permit = call_args[0]
+    return permit[2], permit[3], permit[4]
+
+
+class TestEip2612RecoveryByte:
+    @pytest.mark.parametrize(
+        ("signature", "expected_v"),
+        [
+            pytest.param("aa" * 64 + "00", 27, id="raw-0"),
+            pytest.param("aa" * 64 + "01", 28, id="raw-1"),
+            pytest.param("0x" + "aa" * 64 + "00", 27, id="prefixed-raw-0"),
+            pytest.param("aa" * 64 + "1b", 27, id="v-27"),
+            pytest.param("aa" * 64 + "1c", 28, id="v-28"),
+            pytest.param("0x" + "aa" * 64 + "1b", 27, id="prefixed-v-27"),
+        ],
+    )
+    def test_exact_settle_normalizes_recovery_byte(self, signature: str, expected_v: int):
+        signer = MockFacilitatorSigner()
+        facilitator = ExactEvmFacilitatorScheme(signer)
+        payload = make_payment_payload().model_copy(
+            update={"extensions": _eip2612_extension(signature)}
+        )
+
+        with patch(
+            "x402.mechanisms.evm.exact.permit2_utils._verify_permit2_signature",
+            return_value=True,
+        ):
+            result = facilitator.settle(payload, make_requirements())
+
+        assert result.success is True
+        assert len(signer.write_calls) == 1
+        _address, function_name, args = signer.write_calls[0]
+        assert function_name == "settleWithPermit"
+        r, s, v = _permit2612_components(args)
+        assert r == bytes.fromhex("aa" * 32)
+        assert s == bytes.fromhex("aa" * 32)
+        assert v == expected_v
+
+    def test_exact_settle_rejects_short_eip2612_signature(self):
+        signer = MockFacilitatorSigner()
+        facilitator = ExactEvmFacilitatorScheme(signer)
+        payload = make_payment_payload().model_copy(
+            update={"extensions": _eip2612_extension("0xab")}
+        )
+
+        with patch(
+            "x402.mechanisms.evm.exact.permit2_utils._verify_permit2_signature",
+            return_value=True,
+        ):
+            result = facilitator.settle(payload, make_requirements())
+
+        assert result.success is False
+        assert result.error_reason == ERR_TRANSACTION_FAILED
+        assert result.error_message is not None
+        assert "65 bytes" in result.error_message
+        assert signer.write_calls == []

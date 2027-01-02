@@ -105,11 +105,12 @@ func NewVerifyError(reason string, payer string, message string) *VerifyError {
 // SettleError represents a payment settlement failure
 // All settlement failures (business logic and system errors) are returned as errors
 type SettleError struct {
-	ErrorReason  string  // Error reason/code (e.g., "transaction_failed", "insufficient_balance")
-	Payer        string  // Payer address (if known)
-	Network      Network // Network identifier
-	Transaction  string  // Transaction hash (if settlement was attempted)
-	ErrorMessage string  // Optional error message details
+	ErrorReason  string                 // Error reason/code (e.g., "transaction_failed", "insufficient_balance")
+	Payer        string                 // Payer address (if known)
+	Network      Network                // Network identifier
+	Transaction  string                 // Transaction hash (if settlement was attempted)
+	ErrorMessage string                 // Optional error message details
+	Extra        map[string]interface{} // Optional scheme-specific extra data from structured settle response
 }
 
 // Error implements the error interface

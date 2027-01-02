@@ -58,6 +58,11 @@ export interface MCPToolContext {
   arguments: Record<string, unknown>;
   /** Optional metadata from the request */
   meta?: Record<string, unknown>;
+  /**
+   * Payer reported by the facilitator: from the verify response, or from the
+   * before-handler settlement for flows that settle before the handler. Undefined if not reported.
+   */
+  payer?: string;
 }
 
 /**
@@ -173,6 +178,9 @@ export interface x402MCPClientOptions {
    * This can be used to implement human-in-the-loop approval.
    */
   onPaymentRequested?: (context: PaymentRequestedContext) => Promise<boolean> | boolean;
+
+  /** Cap on derived MCP waits from accept `maxTimeoutSeconds`. @default 600 */
+  maxRequestTimeoutSeconds?: number;
 }
 
 /**
@@ -203,6 +211,11 @@ export interface ServerHookContext {
   paymentRequirements: PaymentRequirements;
   /** The payment payload from the client */
   paymentPayload: PaymentPayload;
+  /**
+   * Payer reported by the facilitator: from the verify response, or from the
+   * before-handler settlement for flows that settle before the handler. Undefined if not reported.
+   */
+  payer?: string;
 }
 
 /**

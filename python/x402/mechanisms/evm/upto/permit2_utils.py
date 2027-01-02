@@ -23,13 +23,14 @@ from ....schemas import (  # noqa: E402
     SettleResponse,
     VerifyResponse,
 )
+from ..asset_cache import start_asset_contract_check  # noqa: E402
 from ..constants import (  # noqa: E402
     BALANCE_OF_ABI,
-    ERR_ASSET_NOT_DEPLOYED_CONTRACT,
     ERR_ERC20_APPROVAL_BROADCAST_FAILED,
     ERR_ERC20_APPROVAL_TX_FAILED,
     ERR_PERMIT2_AMOUNT_MISMATCH,
     ERR_PERMIT2_DEADLINE_EXPIRED,
+    ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE,
     ERR_PERMIT2_INSUFFICIENT_BALANCE,
     ERR_PERMIT2_INVALID_DESTINATION,
     ERR_PERMIT2_INVALID_OWNER,
@@ -41,6 +42,8 @@ from ..constants import (  # noqa: E402
     ERR_UPTO_AMOUNT_EXCEEDS_PERMITTED,
     ERR_UPTO_FACILITATOR_MISMATCH,
     ERR_UPTO_FAILED_TO_GET_NETWORK_CONFIG,
+    ERR_UPTO_INVALID_PAYLOAD,
+    ERR_UPTO_INVALID_REQUIRED_AMOUNT,
     ERR_UPTO_INVALID_SCHEME,
     ERR_UPTO_NETWORK_MISMATCH,
     ERR_UPTO_SETTLEMENT_EXCEEDS_AMOUNT,
@@ -58,6 +61,7 @@ from ..erc6492 import parse_erc6492_signature  # noqa: E402
 
 # Reuse exact's allowance verification, pending-settlement reconciliation, and settle error mapping
 from ..exact.permit2_utils import (  # noqa: E402
+    _split_eip2612_signature,
     _verify_permit2_allowance,
     reconcile_pending_permit2,
 )
@@ -120,11 +124,9 @@ def verify_upto_permit2(
         )
     token_address = normalize_address(requirements.asset)
 
-    code = signer.get_code(token_address)
-    if len(code) == 0:
-        return VerifyResponse(
-            is_valid=False, invalid_reason=ERR_ASSET_NOT_DEPLOYED_CONTRACT, payer=payer
-        )
+    # Start after network/asset are known; await after signature work so a failed
+    # pre-check does not RPC or populate the positive cache.
+    asset_check = start_asset_contract_check(signer, str(requirements.network), requirements.asset)
 
     # 3. Spender check
     try:
@@ -178,12 +180,39 @@ def verify_upto_permit2(
     # 6-8. Parse numeric fields
     try:
         deadline_val = int(permit2_payload.permit2_authorization.deadline)
+    except (ValueError, TypeError):
+        return VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_UPTO_INVALID_PAYLOAD,
+            invalid_message="invalid deadline format",
+            payer=payer,
+        )
+    try:
         valid_after_val = int(permit2_payload.permit2_authorization.witness.valid_after)
+    except (ValueError, TypeError):
+        return VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_UPTO_INVALID_PAYLOAD,
+            invalid_message="invalid validAfter format",
+            payer=payer,
+        )
+    try:
         amount_val = int(permit2_payload.permit2_authorization.permitted.amount)
+    except (ValueError, TypeError):
+        return VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_UPTO_INVALID_PAYLOAD,
+            invalid_message="invalid permitted amount format",
+            payer=payer,
+        )
+    try:
         required_amount = int(requirements.amount)
     except (ValueError, TypeError):
         return VerifyResponse(
-            is_valid=False, invalid_reason="invalid_permit2_payload_format", payer=payer
+            is_valid=False,
+            invalid_reason=ERR_UPTO_INVALID_REQUIRED_AMOUNT,
+            invalid_message="invalid required amount format",
+            payer=payer,
         )
 
     # 6. Deadline check (6 second buffer)
@@ -223,6 +252,19 @@ def verify_upto_permit2(
             is_valid=False, invalid_reason=ERR_PERMIT2_INVALID_SIGNATURE, payer=payer
         )
 
+    # One payer code lookup serves the signature check and the deployed-contract fallback.
+    # A lookup that fails is an RPC failure, not an invalid signature.
+    try:
+        payer_code = signer.get_code(payer)
+    except Exception as e:
+        logger.warning("Upto Permit2 verify: payer code lookup failed: %s", e)
+        return VerifyResponse(
+            is_valid=False,
+            invalid_reason=ERR_PERMIT2_FAILED_TO_VERIFY_SIGNATURE,
+            invalid_message="payer signature lookup failed",
+            payer=payer,
+        )
+
     try:
         sig_bytes = hex_to_bytes(permit2_payload.signature)
         is_valid_sig = _verify_upto_permit2_signature(
@@ -231,10 +273,10 @@ def verify_upto_permit2(
             permit2_payload.permit2_authorization,
             chain_id,
             sig_bytes,
+            code=payer_code,
         )
         if not is_valid_sig:
-            code = signer.get_code(payer)
-            if len(code) == 0:
+            if len(payer_code) == 0:
                 return VerifyResponse(
                     is_valid=False, invalid_reason=ERR_PERMIT2_INVALID_SIGNATURE, payer=payer
                 )
@@ -242,6 +284,10 @@ def verify_upto_permit2(
         return VerifyResponse(
             is_valid=False, invalid_reason=ERR_PERMIT2_INVALID_SIGNATURE, payer=payer
         )
+
+    asset_reason = asset_check.await_result()
+    if asset_reason:
+        return VerifyResponse(is_valid=False, invalid_reason=asset_reason, payer=payer)
 
     # If simulation is disabled, skip allowance/balance/simulation checks (matches Go/TS).
     if not simulate:
@@ -315,12 +361,7 @@ def _simulate_upto_settle_with_eip2612(
         permit_tuple, amount, owner_addr, witness_tuple, sig_bytes = (
             _build_upto_permit2_settle_args(permit2_payload, settlement_amount)
         )
-        sig_raw = hex_to_bytes(eip2612_info.signature)
-        if len(sig_raw) != 65:
-            return False
-        r = sig_raw[:32]
-        s = sig_raw[32:64]
-        v = sig_raw[64]
+        v, r, s = _split_eip2612_signature(eip2612_info.signature)
         permit2612_tuple = (
             int(eip2612_info.amount),
             int(eip2612_info.deadline),
@@ -505,7 +546,8 @@ def settle_upto_permit2(
     except (ValueError, TypeError):
         return SettleResponse(
             success=False,
-            error_reason="invalid_permit2_payload_format",
+            error_reason=ERR_UPTO_INVALID_PAYLOAD,
+            error_message="invalid settlement amount",
             network=network,
             payer=payer,
             transaction="",
@@ -711,15 +753,7 @@ def _settle_upto_with_eip2612(
             _build_upto_permit2_settle_args(permit2_payload, settlement_amount)
         )
 
-        sig_hex = eip2612_info.signature
-        sig_raw = hex_to_bytes(sig_hex)
-        if len(sig_raw) != 65:
-            return _map_upto_settle_error(
-                ValueError("EIP-2612 signature must be 65 bytes"), network, payer
-            )
-        r = sig_raw[:32]
-        s = sig_raw[32:64]
-        v = sig_raw[64]
+        v, r, s = _split_eip2612_signature(eip2612_info.signature)
 
         permit2612_tuple = (
             int(eip2612_info.amount),
@@ -851,8 +885,9 @@ def _verify_upto_permit2_signature(
     permit2_authorization,
     chain_id: int,
     signature: bytes,
+    code: bytes | None = None,
 ) -> bool:
-    """Verify an upto Permit2 EIP-712 signature."""
+    """Verify an upto Permit2 EIP-712 signature, reusing ``code`` when the caller already fetched it."""
     domain_dict, typed_fields, primary_type, message = _build_upto_permit2_typed_data(
         permit2_authorization, chain_id
     )
@@ -866,6 +901,7 @@ def _verify_upto_permit2_signature(
         primary_type,
         message,
         signature,
+        code=code,
     )
 
 

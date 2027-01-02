@@ -1,5 +1,11 @@
 name: Run Unit Tests
-on: [pull_request]
+on:
+  pull_request:
+    # Docs and specs don't affect these checks. Markdown in other folders still runs them.
+    paths-ignore:
+      - "docs/**"
+      - "specs/**/*.md"
+      - "*.md"
 
 permissions:
   contents: read
@@ -30,4 +36,5 @@ jobs:
         working-directory: ./typescript
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
-          pnpm run test
+          pnpm exec turbo run test --concurrency=50%
+          pnpm verify:exports
