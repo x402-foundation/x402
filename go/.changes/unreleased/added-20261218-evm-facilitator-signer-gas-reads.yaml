@@ -1,7 +1,0 @@
-kind: added
-body: >-
-  Added the optional `FacilitatorEvmSignerWithGasReads` interface
-  (`EstimateCallGas`, `GetNativeBalance`, `EstimateFeesPerGas`). A facilitator
-  signer that implemented it let exact EIP-3009 settlement tell a relayer gas
-  shortfall apart from other broadcast failures.
-time: 2026-12-18T10:35:30Z

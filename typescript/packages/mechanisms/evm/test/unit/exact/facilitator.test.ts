@@ -9,7 +9,7 @@ import { NETWORKS } from "../../../src/v1";
 import { x402ExactPermit2ProxyAddress, PERMIT2_ADDRESS } from "../../../src/constants";
 import { ERC20_APPROVAL_GAS_SPONSORING_KEY } from "../../../src/exact/extensions";
 import { MULTICALL3_ADDRESS } from "../../../src/multicall";
-import { concat, encodeAbiParameters } from "viem";
+import { concat, encodeAbiParameters, HttpRequestError } from "viem";
 import * as Errors from "../../../src/exact/facilitator/errors";
 import { resetAssetContractCache } from "../../../src/assetCache";
 import {
@@ -558,6 +558,83 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(result.invalidReason).toBe("invalid_permit2_recipient_mismatch");
       expect(result.payer).toBe(mockClientSigner.address);
     });
+
+    describe("RPC failures during the signature check", () => {
+      const asset = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+      const requirements: PaymentRequirements = {
+        scheme: "exact",
+        network: "eip155:84532",
+        amount: "1000000",
+        asset,
+        payTo: "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0",
+        maxTimeoutSeconds: 300,
+        extra: { name: "USDC", version: "2", assetTransferMethod: "permit2" },
+      };
+      const permit2Payload = (): PaymentPayload => ({
+        x402Version: 2,
+        payload: {
+          signature: "0xmocksignature",
+          permit2Authorization: {
+            from: mockClientSigner.address,
+            permitted: { token: asset, amount: requirements.amount },
+            spender: x402ExactPermit2ProxyAddress,
+            nonce: "12345",
+            deadline: "999999999999",
+            witness: { to: requirements.payTo, validAfter: "0" },
+          },
+        },
+        accepted: requirements,
+        resource: { url: "", description: "", mimeType: "" },
+      });
+
+      it("reports a failed payer eth_getCode as failed-to-verify, not an invalid signature", async () => {
+        mockFacilitatorSigner.getCode = vi
+          .fn()
+          .mockImplementation(({ address }) =>
+            address.toLowerCase() === asset.toLowerCase()
+              ? Promise.resolve("0x6080604052")
+              : Promise.reject(new Error("HTTP request failed. Status: 503")),
+          );
+
+        const result = await facilitator.verify(permit2Payload(), requirements);
+
+        expect(result.isValid).toBe(false);
+        expect(result.invalidReason).toBe(Errors.ErrPermit2FailedToVerifySignature);
+        expect(result.invalidMessage).toBe("payer signature lookup failed");
+        expect(result.payer).toBe(mockClientSigner.address);
+      });
+
+      it("reports an isValidSignature read that fails without a revert as failed-to-verify", async () => {
+        mockFacilitatorSigner.readContract = vi.fn().mockImplementation(async args => {
+          if (args?.functionName === "isValidSignature") {
+            throw new Error(
+              "HTTP request failed. URL: https://rpc.example.com/v1/secret-key Status: 503",
+            );
+          }
+          return undefined;
+        });
+
+        const result = await facilitator.verify(permit2Payload(), requirements);
+
+        expect(result.isValid).toBe(false);
+        expect(result.invalidReason).toBe(Errors.ErrPermit2FailedToVerifySignature);
+        expect(result.invalidMessage).toBe("payer signature lookup failed");
+      });
+
+      it("still rejects as an invalid signature when isValidSignature reverts", async () => {
+        mockFacilitatorSigner.readContract = vi.fn().mockImplementation(async args => {
+          if (args?.functionName === "isValidSignature") {
+            throw new Error('The contract function "isValidSignature" reverted.');
+          }
+          return undefined;
+        });
+
+        const result = await facilitator.verify(permit2Payload(), requirements);
+
+        expect(result.isValid).toBe(false);
+        expect(result.invalidReason).toBe(Errors.ErrPermit2InvalidSignature);
+      });
+    });
   });
 
   describe("Permit2 settlement", () => {
@@ -1060,6 +1137,31 @@ describe("ExactEvmScheme (Facilitator)", () => {
       expect(result.success).toBe(false);
       expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
     });
+
+    it.each([
+      ["no address", []],
+      [
+        "several addresses",
+        [relayer, "0x1111111111111111111111111111111111111111" as `0x${string}`],
+      ],
+    ])(
+      "skips the gas check when the signer reports %s",
+      async (_label, addresses: `0x${string}`[]) => {
+        mockFacilitatorSigner.getAddresses = vi.fn().mockReturnValue(addresses);
+        mockFacilitatorSigner.writeContract = vi
+          .fn()
+          .mockRejectedValue(new Error("gas required exceeds allowance (19039)"));
+        const { estimateCallGas, getBalance, estimateFeesPerGas } = gasReads(0n, transferGas);
+
+        const result = await facilitator.settle(await eip3009Payload(), eip3009Requirements);
+
+        expect(result.success).toBe(false);
+        expect(result.errorReason).toBe(Errors.ErrTransactionFailed);
+        expect(estimateCallGas).not.toHaveBeenCalled();
+        expect(getBalance).not.toHaveBeenCalled();
+        expect(estimateFeesPerGas).not.toHaveBeenCalled();
+      },
+    );
 
     it("does not read the relayer balance for failures that already have a specific reason", async () => {
       mockFacilitatorSigner.writeContract = vi
@@ -1671,6 +1773,25 @@ describe("ExactEvmScheme (Facilitator)", () => {
       // matches what on-chain SignatureChecker.isValidSignatureNow would return.
       expect(result.isValid).toBe(false);
       expect(result.invalidReason).toBe(Errors.ErrInvalidSignature);
+    });
+
+    it("should report a failed isValidSignature read on a deployed wallet as failed_to_verify_signature", async () => {
+      mockFacilitatorSigner.getCode = vi.fn().mockResolvedValue("0x6080604052");
+      // The call never reached the wallet: no signature check ran.
+      mockFacilitatorSigner.readContract = vi
+        .fn()
+        .mockRejectedValue(new HttpRequestError({ url: "https://rpc.example", status: 503 }));
+
+      const result = await cfFacilitator.verify(
+        makeERC6492Payload(erc6492Sig),
+        erc6492Requirements,
+      );
+
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe(Errors.ErrFailedToVerifySignature);
+      // The RPC error stays in the message (a 503 is not a timeout), with the signer URL stripped.
+      expect(result.invalidMessage).toContain("503");
+      expect(result.invalidMessage).not.toContain("https://rpc.example");
     });
   });
 
@@ -2882,14 +3003,14 @@ describe("ExactEvmScheme (Facilitator)", () => {
     });
   });
 
-  describe("non-canonical required amount", () => {
+  describe("required amount validation", () => {
     const amounts = ["1e4", "10000.0", "0x2710", "0.01", "1_000", "+1000", " 1000 "];
 
-    async function signedPayload(assetTransferMethod?: "permit2") {
+    async function signedPayload(assetTransferMethod?: "permit2", amount = "1000") {
       const requirements: PaymentRequirements = {
         scheme: "exact",
         network: "eip155:84532",
-        amount: "1000",
+        amount,
         asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
         payTo: "0x742D35CC6634c0532925A3b844BC9E7595F0BEb0",
         maxTimeoutSeconds: 300,
@@ -2934,6 +3055,20 @@ describe("ExactEvmScheme (Facilitator)", () => {
       const result = await facilitator.settle(fullPayload, { ...requirements, amount });
       expect(result.success).toBe(false);
       expect(result.errorReason).toBe("invalid_exact_evm_required_amount");
+    });
+
+    it("rejects a one-unit Permit2 underpayment above Number.MAX_SAFE_INTEGER", async () => {
+      const permitted = 2n ** 53n;
+      const { requirements, fullPayload } = await signedPayload("permit2", permitted.toString());
+
+      const result = await facilitator.settle(fullPayload, {
+        ...requirements,
+        amount: (permitted + 1n).toString(),
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorReason).toBe("permit2_amount_mismatch");
+      expect(mockFacilitatorSigner.writeContract).not.toHaveBeenCalled();
     });
   });
 });

@@ -94,6 +94,9 @@ export type FacilitatorEvmSigner = {
    * `eth_estimateGas` for `to` / `data` from `account`, with no gas price and no fee cap.
    * A fee cap makes the node limit the gas it will try to balance / maxFeePerGas.
    * viem's `estimateGas` fills that cap unless called with `prepare: false`.
+   *
+   * With `getBalance` and `estimateFeesPerGas`, exact EIP-3009 settlement can report a
+   * relayer gas shortfall when `getAddresses()` returns exactly one address.
    */
   estimateCallGas?(args: {
     to: `0x${string}`;

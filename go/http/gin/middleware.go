@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -101,7 +102,8 @@ type MiddlewareConfig struct {
 	// Custom settlement handler
 	SettlementHandler func(*gin.Context, *x402.SettleResponse)
 
-	// Context timeout for payment operations
+	// Timeout for the payment work before the route handler and, counted again
+	// from zero, for the payment work after it
 	Timeout time.Duration
 }
 
@@ -159,7 +161,9 @@ func WithSettlementHandler(handler func(*gin.Context, *x402.SettleResponse)) Mid
 	}
 }
 
-// WithTimeout sets the context timeout for payment operations
+// WithTimeout sets the timeout for the payment work before the route handler and,
+// counted again from zero, for the payment work after it. The time the handler
+// takes does not count
 func WithTimeout(timeout time.Duration) MiddlewareOption {
 	return func(c *MiddlewareConfig) {
 		c.Timeout = timeout
@@ -189,18 +193,15 @@ func PaymentMiddleware(routes x402http.RoutesConfig, server *x402.X402ResourceSe
 	httpServer.RegisterExtension(bazaar.BazaarResourceServerExtension)
 
 	// Initialize if requested - queries facilitator /supported to populate facilitatorClients map
+	var startup *x402http.StartupInitializer
 	if config.SyncFacilitatorOnStart {
-		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
-		defer cancel()
-		if err := httpServer.Initialize(ctx); err != nil {
-			x402http.HandleBackgroundInitError(err)
-		}
+		startup = x402http.InitializeOnStart(httpServer, config.Timeout)
 	}
 
 	bazaar.ValidateBazaarRouteExtensions(routes)
 
 	// Create middleware handler using shared logic
-	return createMiddlewareHandler(httpServer, config)
+	return createMiddlewareHandler(httpServer, config, startup)
 }
 
 // PaymentMiddlewareFromHTTPServer creates Gin middleware using a pre-configured HTTPServer.
@@ -230,18 +231,15 @@ func PaymentMiddlewareFromHTTPServer(httpServer *x402http.HTTPServer, opts ...Mi
 	httpServer.RegisterExtension(bazaar.BazaarResourceServerExtension)
 
 	// Initialize if requested - queries facilitator /supported to populate facilitatorClients map
+	var startup *x402http.StartupInitializer
 	if config.SyncFacilitatorOnStart {
-		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
-		defer cancel()
-		if err := httpServer.Initialize(ctx); err != nil {
-			x402http.HandleBackgroundInitError(err)
-		}
+		startup = x402http.InitializeOnStart(httpServer, config.Timeout)
 	}
 
 	bazaar.ValidateBazaarRouteExtensionsFromServer(httpServer)
 
 	// Create middleware handler using shared logic
-	return createMiddlewareHandler(httpServer, config)
+	return createMiddlewareHandler(httpServer, config, startup)
 }
 
 // PaymentMiddlewareFromConfig creates Gin middleware for x402 payment handling.
@@ -275,22 +273,19 @@ func PaymentMiddlewareFromConfig(routes x402http.RoutesConfig, opts ...Middlewar
 	}
 
 	// Initialize if requested - queries facilitator /supported to populate facilitatorClients map
+	var startup *x402http.StartupInitializer
 	if config.SyncFacilitatorOnStart {
-		ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
-		defer cancel()
-		if err := httpServer.Initialize(ctx); err != nil {
-			x402http.HandleBackgroundInitError(err)
-		}
+		startup = x402http.InitializeOnStart(httpServer, config.Timeout)
 	}
 
 	bazaar.ValidateBazaarRouteExtensions(config.Routes)
 
 	// Create middleware handler
-	return createMiddlewareHandler(httpServer, config)
+	return createMiddlewareHandler(httpServer, config, startup)
 }
 
 // createMiddlewareHandler creates the actual Gin handler function.
-func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConfig) gin.HandlerFunc {
+func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConfig, startup *x402http.StartupInitializer) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Create adapter and request context
 		adapter := NewGinAdapter(c)
@@ -313,6 +308,12 @@ func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConf
 		ctx, cancel := context.WithTimeout(c.Request.Context(), config.Timeout)
 		defer cancel()
 
+		if err := startup.Ensure(ctx); err != nil {
+			log.Printf("[x402] facilitator initialization failed: %v", err)
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Internal Server Error"})
+			return
+		}
+
 		result := server.ProcessHTTPRequest(ctx, reqCtx, config.PaywallConfig)
 
 		// Handle result
@@ -327,7 +328,7 @@ func createMiddlewareHandler(server *x402http.HTTPServer, config *MiddlewareConf
 
 		case x402http.ResultPaymentVerified:
 			// Payment verified, continue with settlement handling
-			handlePaymentVerified(c, server, ctx, reqCtx, result, config)
+			handlePaymentVerified(c, server, c.Request.Context(), reqCtx, result, config)
 		}
 	}
 }
@@ -408,9 +409,12 @@ func handlePaymentVerified(c *gin.Context, server *x402http.HTTPServer, ctx cont
 					if !ok {
 						err = fmt.Errorf("%v", rec)
 					}
+					cancelCtx, cancel := context.WithTimeout(ctx, config.Timeout)
+					defer cancel()
 					headers := server.ResolveCancelledSettlement(
 						result.CancellationDispatcher,
 						x402.VerifiedPaymentCancelOptions{
+							Ctx:    cancelCtx,
 							Reason: x402.CancellationReasonHandlerThrew,
 							Err:    err,
 						},
@@ -431,11 +435,16 @@ func handlePaymentVerified(c *gin.Context, server *x402http.HTTPServer, ctx cont
 	// Restore original writer
 	c.Writer = writer.ResponseWriter
 
+	// The handler may outlast the timeout, so the payment work after it gets its own.
+	settleCtx, cancel := context.WithTimeout(ctx, config.Timeout)
+	defer cancel()
+
 	// Don't settle if response failed
 	if writer.statusCode >= 400 {
 		headers := server.ResolveCancelledSettlement(
 			result.CancellationDispatcher,
 			x402.VerifiedPaymentCancelOptions{
+				Ctx:            settleCtx,
 				Reason:         x402.CancellationReasonHandlerFailed,
 				ResponseStatus: writer.statusCode,
 			},
@@ -453,7 +462,7 @@ func handlePaymentVerified(c *gin.Context, server *x402http.HTTPServer, ctx cont
 	}
 
 	settleResult := server.ProcessSettlement(
-		ctx,
+		settleCtx,
 		*result.PaymentPayload,
 		*result.PaymentRequirements,
 		nil,

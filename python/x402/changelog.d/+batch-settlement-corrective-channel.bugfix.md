@@ -1,0 +1,1 @@
+Batch-settlement client and server corrective 402 recovery now match the paid channel instead of the first `accepts` entry, so multiple payment options or networks no longer resync the wrong channel. The server now applies corrective channel and voucher state to every batch-settlement option on the paid network.

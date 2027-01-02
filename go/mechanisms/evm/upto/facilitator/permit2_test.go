@@ -27,6 +27,7 @@ type mockFacilitatorSigner struct {
 	getCodeResult      []byte
 	getCodeByAddress   map[string][]byte // per-address override; falls back to getCodeResult
 	getCodeError       error
+	getCodeErrorFor    map[string]error // per-address GetCode failure, checked before getCodeError
 	verifyResult       bool
 	verifyError        error
 	receiptResult      *evm.TransactionReceipt
@@ -90,6 +91,9 @@ func (m *mockFacilitatorSigner) GetChainID(ctx context.Context) (*big.Int, error
 }
 
 func (m *mockFacilitatorSigner) GetCode(ctx context.Context, address string) ([]byte, error) {
+	if err, ok := m.getCodeErrorFor[strings.ToLower(address)]; ok {
+		return nil, err
+	}
 	if m.getCodeError != nil {
 		return nil, m.getCodeError
 	}
@@ -341,6 +345,29 @@ func TestVerifyUptoPermit2_InvalidSig_PayerIsEOA(t *testing.T) {
 	assertVerifyError(t, err, ErrPermit2InvalidSignature)
 }
 
+func TestVerifyUptoPermit2_PayerCodeLookupFailure_IsFailedToVerify(t *testing.T) {
+	// A payer code lookup that fails decided nothing about the signature: it is an RPC failure,
+	// not invalid_permit2_signature. The token lookup answers, so the asset check passes.
+	evm.ResetAssetContractCache()
+
+	signer := newMockSigner()
+	signer.getCodeByAddress = map[string][]byte{
+		strings.ToLower(testTokenAddr): {0x60, 0x60},
+	}
+	signer.getCodeErrorFor = map[string]error{
+		strings.ToLower(testPayerAddr): errors.New("HTTP request failed. Status: 503"),
+	}
+
+	p := buildValidUptoPayload(testFacilitatorAddr)
+	_, err := VerifyUptoPermit2(context.Background(), signer, buildValidPayload(testFacilitatorAddr), buildValidRequirements(), p, nil, false)
+	assertVerifyError(t, err, ErrPermit2FailedToVerifySignature)
+
+	ve := &x402.VerifyError{}
+	if errors.As(err, &ve) && ve.InvalidMessage != "payer signature lookup failed" {
+		t.Errorf("expected the fixed message in InvalidMessage, got %q", ve.InvalidMessage)
+	}
+}
+
 func TestVerifyUptoPermit2_SimulationDisabled_ReturnsValid(t *testing.T) {
 	// Even though ECDSA recovery fails, payer is a contract → falls to simulation
 	// Simulation is disabled → return valid immediately
@@ -455,6 +482,7 @@ func TestVerifyUptoPermit2_WithEIP2612Extension_Valid_SimSucceeds(t *testing.T) 
 
 func TestSettleUptoPermit2_ZeroSettlement(t *testing.T) {
 	signer := newMockSigner()
+	signer.readContractResult = [4]byte{0x16, 0x26, 0xba, 0x7e} // EIP-1271: signature accepted
 	p := buildValidUptoPayload(testFacilitatorAddr)
 	payload := buildValidPayload(testFacilitatorAddr)
 
@@ -813,6 +841,7 @@ func TestSettleUptoPermit2_VerifyFails_EOAPayer(t *testing.T) {
 func TestSettleUptoPermit2_WithEIP2612_ZeroSettlement(t *testing.T) {
 	// EIP-2612 extension present but settlement is zero — should skip on-chain tx
 	signer := newMockSigner()
+	signer.readContractResult = [4]byte{0x16, 0x26, 0xba, 0x7e} // EIP-1271: signature accepted
 	p := buildValidUptoPayload(testFacilitatorAddr)
 	payload := buildValidPayload(testFacilitatorAddr)
 	payload.Extensions = map[string]interface{}{

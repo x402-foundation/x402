@@ -16,11 +16,12 @@ import * as Errors from "./errors";
 import { resolveDataSuffix } from "../../shared/extensions";
 import { isContractRevert } from "../../shared/revert";
 import {
-  verifyHashSignatureWithCode,
+  checkHashSignatureWithCode,
   classifyErc6492Payer,
   isPlainNonCanonicalEcdsaSignature,
   payerCodeLookupFailureMessage,
   Erc6492Classification,
+  SignatureCheckResult,
 } from "../../shared/verifySignature";
 import {
   diagnoseEip3009SimulationFailure,
@@ -160,8 +161,7 @@ export async function verifyEIP3009(
     codeLookupError,
   } = classification;
 
-  // A failed eth_getCode is not an invalid signature. Go and Python report the same
-  // lookup failure as failed_to_verify_signature so callers can retry instead of re-signing.
+  // A failed eth_getCode is a retryable lookup failure, not an invalid signature.
   if (codeLookupError !== undefined) {
     const invalidMessage = payerCodeLookupFailureMessage(codeLookupError);
     return {
@@ -218,10 +218,10 @@ export async function verifyEIP3009(
     // Reuse the bytecode classifyErc6492Payer already fetched. A second eth_getCode here
     // can fail independently and get reported as an invalid signature, or succeed after
     // the first lookup failed and check a payment we already declined.
-    let isValid = false;
+    let check: SignatureCheckResult = { status: "invalid" };
     try {
       const digest = hashTypedData(permitTypedData);
-      isValid = await verifyHashSignatureWithCode(
+      check = await checkHashSignatureWithCode(
         signer,
         eip3009Payload.authorization.from,
         payerCode,
@@ -229,9 +229,24 @@ export async function verifyEIP3009(
         innerSignature,
       );
     } catch {
-      isValid = false;
+      check = { status: "invalid" };
     }
-    if (!isValid) {
+    // A failed isValidSignature read is retryable; no signature check ran.
+    if (check.status === "unverifiable") {
+      return {
+        response: {
+          isValid: false,
+          invalidReason: Errors.ErrFailedToVerifySignature,
+          invalidMessage: payerCodeLookupFailureMessage(
+            check.error,
+            "payer isValidSignature call failed",
+          ),
+          payer,
+        },
+        classification,
+      };
+    }
+    if (check.status !== "valid") {
       return {
         response: {
           isValid: false,

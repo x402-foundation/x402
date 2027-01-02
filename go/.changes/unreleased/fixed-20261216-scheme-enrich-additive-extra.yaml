@@ -1,7 +1,0 @@
-kind: fixed
-body: >-
-  A scheme enricher on a 402 response can only add extra keys to its own
-  accept. Changes to payTo, amount, asset, maxTimeoutSeconds, scheme, network,
-  or an existing extra field, including paymentFlow and assetTransferMethod,
-  are logged and dropped. The caller's requirements slice is left unchanged.
-time: 2026-12-16T00:53:00Z

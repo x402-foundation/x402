@@ -11,7 +11,9 @@ import {
   prepareHttpServer,
   SETTLEMENT_OVERRIDES_HEADER,
   SettlementOverrides,
+  VerifiedPayment,
   checkIfBazaarNeeded,
+  registerBazaar,
   withPrivateCacheControl,
 } from "@x402/core/server";
 import { SchemeNetworkServer, Network } from "@x402/core/types";
@@ -28,6 +30,18 @@ import { ExpressAdapter } from "./adapter";
  */
 export function setSettlementOverrides(res: Response, overrides: SettlementOverrides): void {
   res.setHeader(SETTLEMENT_OVERRIDES_HEADER, JSON.stringify(overrides));
+}
+
+const verifiedPayments = new WeakMap<Request, VerifiedPayment>();
+
+/**
+ * Get the payment the middleware verified for this request.
+ *
+ * @param req - Express request passed to the route handler
+ * @returns The verified payment, or undefined if the request did not carry a verified payment
+ */
+export function getVerifiedPayment(req: Request): VerifiedPayment | undefined {
+  return verifiedPayments.get(req);
 }
 
 /**
@@ -155,24 +169,9 @@ export function paymentMiddlewareFromHTTPServer(
     syncFacilitatorOnStart,
   );
 
-  let bazaarPromise: Promise<void> | null = null;
-  if (checkIfBazaarNeeded(httpServer.routes)) {
-    if (!httpServer.server.hasExtension("bazaar")) {
-      bazaarPromise = import("@x402/extensions/bazaar").then(
-        ({ bazaarResourceServerExtension }) => {
-          httpServer.server.registerExtension(bazaarResourceServerExtension);
-        },
-      );
-    }
-    bazaarPromise = (bazaarPromise ?? Promise.resolve())
-      .then(() => import("@x402/extensions/bazaar"))
-      .then(({ validateBazaarRouteExtensions }) => {
-        validateBazaarRouteExtensions(httpServer.routes);
-      })
-      .catch(err => {
-        console.error("Failed to load bazaar extension:", err);
-      });
-  }
+  let bazaarPromise = checkIfBazaarNeeded(httpServer.routes)
+    ? registerBazaar(httpServer, () => import("@x402/extensions/bazaar"))
+    : null;
 
   return async (req: Request, res: Response, next: NextFunction) => {
     // Create adapter and context
@@ -248,8 +247,10 @@ export function paymentMiddlewareFromHTTPServer(
           beforeHandlerSettlement,
           paymentPayload,
           paymentRequirements,
+          payer,
           declaredExtensions,
         } = result;
+        verifiedPayments.set(req, { paymentPayload, paymentRequirements, payer });
 
         // Intercept and buffer all core methods that can commit response to client
         const originalWriteHead = res.writeHead.bind(res);
@@ -560,7 +561,12 @@ export type {
   SchemeNetworkServer,
 } from "@x402/core/types";
 
-export type { PaywallProvider, PaywallConfig, SettlementOverrides } from "@x402/core/server";
+export type {
+  PaywallProvider,
+  PaywallConfig,
+  SettlementOverrides,
+  VerifiedPayment,
+} from "@x402/core/server";
 
 export { RouteConfigurationError, SETTLEMENT_OVERRIDES_HEADER } from "@x402/core/server";
 

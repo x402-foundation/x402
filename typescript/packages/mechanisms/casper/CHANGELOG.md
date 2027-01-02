@@ -1,5 +1,22 @@
 # @x402/casper
 
+## 2.35.0
+
+### Minor Changes
+
+- Updated dependencies [f3145f7](https://github.com/x402-foundation/x402/commit/f3145f7)
+- Updated dependencies [0bab090](https://github.com/x402-foundation/x402/commit/0bab090)
+- Updated dependencies [0f25b57](https://github.com/x402-foundation/x402/commit/0f25b57)
+- Updated dependencies [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24)
+- Updated dependencies [4732af1](https://github.com/x402-foundation/x402/commit/4732af1)
+- Updated dependencies [7741e7f](https://github.com/x402-foundation/x402/commit/7741e7f)
+  - @x402/core@2.35.0
+
+### Patch Changes
+
+- [e813409](https://github.com/x402-foundation/x402/commit/e813409): The Casper facilitator's targeted preflight now reads the CEP-3009 `used_nonces` dictionary with its `hex(blake2b(Key || Bytes))` item key. It previously read an `authorization_state` dictionary that CEP-3009 tokens do not have, and treated the resulting "dictionary URef not found" as an unused nonce, so a consumed or canceled authorization passed verify. Only a missing item (RPC code -32003) now counts as unused. A token contract without the `balances` or `used_nonces` named key is rejected as an unsupported asset, as in the Go facilitator, and any other dictionary read failure fails the preflight instead of reading as a zero balance or an unused nonce. ([#4823](https://github.com/x402-foundation/x402/pull/4823)) - Thanks [@erkancamli](https://github.com/erkancamli)!
+- [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24): Fixed TypeScript projects using `moduleResolution` `"node"` so current packages expose declarations at their public entrypoints. HTTP package `types` fields now point to shipped CJS declarations, and `typesVersions` maps every current public subpath to its shipped CJS declaration. Modern `exports` resolution is unchanged; frozen legacy packages are not modified. ([#4192](https://github.com/x402-foundation/x402/pull/4192)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
 ## 2.34.0
 
 ### Minor Changes

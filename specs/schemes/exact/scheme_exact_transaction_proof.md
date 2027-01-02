@@ -217,7 +217,7 @@ Before broadcasting, the client MUST validate `scheme`, `network`, `asset`, `amo
 - In `commitment` mode, the client MUST generate a fresh 32-byte cryptographically random `secret` per broadcast, embed the commitment via the network binding's carrier, and retain `secret` until settlement completes.
 - In `instrument` mode, the client MUST include `extra.depositMemo` when present and MUST echo `accepted` unchanged (including its off-chain credential) on retry.
 
-After broadcasting, the client SHOULD present the payload once the transaction is included. On `settlement_pending` it SHOULD retry with the same payload until the transaction is final or the presentation window passes (the proof age bound in `signature` and `commitment` modes, or the credential expiry in `instrument` mode), and SHOULD NOT broadcast another payment for the same request while one is pending. `duplicate_settlement` is terminal for that transaction.
+After broadcasting, the client SHOULD present the payload once the transaction is included. On `settlement_pending` it SHOULD retry with the same payload until the transaction is final or the presentation window passes (the proof age bound in `signature` and `commitment` modes, or the credential expiry in `instrument` mode), and SHOULD NOT broadcast another payment for the same request while one is pending. `duplicate_settlement` is terminal for that transaction. If the client loses the response after `/settle` returns `success: true`, it can recover that response only if the resource server or facilitator supports the [`payment-identifier`](../../extensions/payment_identifier.md) extension, not by presenting the payload again.
 
 ## Resource Server
 

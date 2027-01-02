@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -20,10 +21,12 @@ try:
         BatchSettlementClientContext,
         InMemoryClientChannelStorage,
     )
+    from x402.mechanisms.evm.batch_settlement.errors import ERR_CUMULATIVE_AMOUNT_MISMATCH
     from x402.mechanisms.evm.batch_settlement.utils import compute_channel_id
     from x402.mechanisms.evm.signers import EthAccountSigner
     from x402.schemas import (
         PaymentPayload,
+        PaymentRequired,
         PaymentRequirements,
         PaymentResponseContext,
         SettleResponse,
@@ -413,3 +416,59 @@ class TestUpdateChannelFromSettleLocalTruth:
         assert ctx is not None
         assert ctx.charged_cumulative_amount == "10000"
         assert ctx.balance == "50000"
+
+
+class TestCorrectiveRecoveryHook:
+    def test_recovers_paid_channel_when_another_network_comes_first(self, monkeypatch):
+        signer = _signer()
+        storage = InMemoryClientChannelStorage()
+        deps = _deps(signer=signer, storage=storage)
+        paid_requirements = _make_requirements()
+        channel_id = compute_channel_id(
+            build_channel_config(deps, paid_requirements), paid_requirements.network
+        )
+        _seed_channel(storage, channel_id, balance="10000", charged_cumulative_amount="2000")
+
+        other_network = paid_requirements.model_copy(deep=True)
+        other_network.network = "eip155:11155111"
+        other_channel_id = compute_channel_id(
+            build_channel_config(deps, other_network), other_network.network
+        )
+        _seed_channel(storage, other_channel_id, balance="7500", charged_cumulative_amount="2000")
+
+        paid = paid_requirements.model_copy(deep=True)
+        paid.extra = {
+            **paid.extra,
+            "channelState": {
+                "channelId": channel_id,
+                "balance": "10000",
+                "totalClaimed": "500",
+                "withdrawRequestedAt": 0,
+                "refundNonce": "0",
+                "chargedCumulativeAmount": "500",
+            },
+        }
+        read = Mock(return_value=(10000, 500))
+        monkeypatch.setattr(signer, "read_contract", read, raising=False)
+        hooks = create_batch_settlement_client_hooks(deps)
+
+        result = hooks.on_payment_response(
+            PaymentResponseContext(
+                payment_payload=_make_payment_payload({"type": "voucher"}),
+                requirements=paid_requirements,
+                payment_required=PaymentRequired(
+                    x402_version=2,
+                    error=ERR_CUMULATIVE_AMOUNT_MISMATCH,
+                    accepts=[other_network, paid],
+                ),
+            )
+        )
+
+        assert result is not None
+        read.assert_called_once()
+        recovered = storage.get(channel_id.lower())
+        assert recovered is not None
+        assert recovered.charged_cumulative_amount == "500"
+        other = storage.get(other_channel_id.lower())
+        assert other is not None
+        assert other.charged_cumulative_amount == "2000"

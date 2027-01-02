@@ -213,15 +213,19 @@ case x402http.ResultPaymentError:
 
 case x402http.ResultPaymentVerified:
     // Payment verified, continue with settlement handling
-    handlePaymentVerified(c, server, ctx, reqCtx, result)
+    handlePaymentVerified(c, server, c.Request.Context(), timeout, reqCtx, result)
 }
 ```
 
 ### Settling Payment
 
 ```go
+// The handler may outlast the timeout, so settlement gets its own
+settleCtx, cancel := context.WithTimeout(ctx, timeout)
+defer cancel()
+
 settleResult := server.ProcessSettlement(
-    ctx,
+    settleCtx,
     *result.PaymentPayload,
     *result.PaymentRequirements,
     nil,

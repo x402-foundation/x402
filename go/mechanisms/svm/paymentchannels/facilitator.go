@@ -529,9 +529,8 @@ func SubmitChannelTransactionWithSigner(
 	})
 }
 
-// ConfirmSignature polls getSignatureStatuses until the signature reaches at
-// least confirmed, or timeout elapses. searchTransactionHistory is sent only
-// on the first lookup; later polls use the recent-status cache.
+// ConfirmSignature polls until the signature is confirmed or timeout elapses.
+// An onchain failure is reported only then; history is searched on the first lookup only.
 func ConfirmSignature(ctx context.Context, client *rpc.Client, signature solana.Signature, timeout time.Duration, searchTransactionHistory bool) error {
 	deadline := time.Now().Add(timeout)
 	search := searchTransactionHistory
@@ -541,15 +540,17 @@ func ConfirmSignature(ctx context.Context, client *rpc.Client, signature solana.
 		if err != nil {
 			return err
 		}
-		if statuses != nil && len(statuses.Value) > 0 && statuses.Value[0] != nil {
+		if len(statuses.Value) > 0 && statuses.Value[0] != nil {
+			// status.Err is already set at processed, where the block can still be dropped,
+			// so a failure is only final once the transaction is confirmed.
 			status := statuses.Value[0]
-			if status.Err != nil {
-				return &svm.TransactionOnchainFailureError{
-					Message: fmt.Sprintf("tx %s failed onchain: %v", signature, status.Err),
-				}
-			}
 			level := status.ConfirmationStatus
 			if level == "" || level == rpc.ConfirmationStatusConfirmed || level == rpc.ConfirmationStatusFinalized {
+				if status.Err != nil {
+					return &svm.TransactionOnchainFailureError{
+						Message: fmt.Sprintf("tx %s failed onchain: %v", signature, status.Err),
+					}
+				}
 				return nil
 			}
 		}

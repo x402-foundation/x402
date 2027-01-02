@@ -11,7 +11,9 @@ import {
   prepareHttpServer,
   SETTLEMENT_OVERRIDES_HEADER,
   SettlementOverrides,
+  VerifiedPayment,
   checkIfBazaarNeeded,
+  registerBazaar,
   withPrivateCacheControl,
   HTTPResponseInstructions,
 } from "@x402/core/server";
@@ -29,6 +31,18 @@ import { HonoAdapter } from "./adapter";
  */
 export function setSettlementOverrides(c: Context, overrides: SettlementOverrides): void {
   c.header(SETTLEMENT_OVERRIDES_HEADER, JSON.stringify(overrides));
+}
+
+const verifiedPayments = new WeakMap<Context, VerifiedPayment>();
+
+/**
+ * Get the payment the middleware verified for this request.
+ *
+ * @param c - Hono context passed to the route handler
+ * @returns The verified payment, or undefined if the request did not carry a verified payment
+ */
+export function getVerifiedPayment(c: Context): VerifiedPayment | undefined {
+  return verifiedPayments.get(c);
 }
 
 /**
@@ -149,24 +163,9 @@ export function paymentMiddlewareFromHTTPServer(
     syncFacilitatorOnStart,
   );
 
-  let bazaarPromise: Promise<void> | null = null;
-  if (checkIfBazaarNeeded(httpServer.routes)) {
-    if (!httpServer.server.hasExtension("bazaar")) {
-      bazaarPromise = import("@x402/extensions/bazaar").then(
-        ({ bazaarResourceServerExtension }) => {
-          httpServer.server.registerExtension(bazaarResourceServerExtension);
-        },
-      );
-    }
-    bazaarPromise = (bazaarPromise ?? Promise.resolve())
-      .then(() => import("@x402/extensions/bazaar"))
-      .then(({ validateBazaarRouteExtensions }) => {
-        validateBazaarRouteExtensions(httpServer.routes);
-      })
-      .catch(err => {
-        console.error("Failed to load bazaar extension:", err);
-      });
-  }
+  let bazaarPromise = checkIfBazaarNeeded(httpServer.routes)
+    ? registerBazaar(httpServer, () => import("@x402/extensions/bazaar"))
+    : null;
 
   return async (c: Context, next: () => Promise<void>) => {
     // Create adapter and context
@@ -242,8 +241,17 @@ export function paymentMiddlewareFromHTTPServer(
           beforeHandlerSettlement,
           paymentPayload,
           paymentRequirements,
+          payer,
           declaredExtensions,
         } = result;
+        verifiedPayments.set(c, { paymentPayload, paymentRequirements, payer });
+
+        // Snapshot the headers earlier middleware set (e.g. X-Request-Id) so
+        // settlement error responses keep them but not the handler's headers.
+        // c.newResponse() copies them without reading c.res: reading c.res here
+        // would create the response early, and Hono would then copy these early
+        // headers over the ones the handler returns.
+        const preHandlerHeaders = new Headers(c.newResponse(null).headers);
 
         // Proceed to the next middleware or route handler
         try {
@@ -324,10 +332,11 @@ export function paymentMiddlewareFromHTTPServer(
               response.isHtml || isRawStringResponse(response)
                 ? String(response.body ?? "")
                 : JSON.stringify(response.body ?? {});
-            res = new Response(body, {
-              status: response.status,
-              headers: response.headers,
+            const headers = new Headers(preHandlerHeaders);
+            Object.entries(response.headers).forEach(([key, value]) => {
+              headers.set(key, value);
             });
+            res = new Response(body, { status: response.status, headers });
           } else {
             res = new Response(res.body === null ? null : responseBody, {
               status: res.status,
@@ -345,14 +354,18 @@ export function paymentMiddlewareFromHTTPServer(
             res.headers.delete(SETTLEMENT_OVERRIDES_HEADER);
           }
         } catch (error) {
+          // Build the error response directly: `c.json` would re-apply the
+          // headers the route handler set (e.g. Set-Cookie) to it.
           if (error instanceof FacilitatorResponseError) {
-            res = facilitatorErrorResponse(c, error);
-            c.res = res;
+            c.res = Response.json(
+              { error: error.message },
+              { status: 502, headers: preHandlerHeaders },
+            );
             return;
           }
           console.error(error);
           // If settlement fails, return an error response
-          res = c.json({}, 402);
+          res = Response.json({}, { status: 402, headers: preHandlerHeaders });
         }
 
         // Restore the response (potentially modified with settlement headers)
@@ -461,7 +474,12 @@ export type {
   SchemeNetworkServer,
 } from "@x402/core/types";
 
-export type { PaywallProvider, PaywallConfig, SettlementOverrides } from "@x402/core/server";
+export type {
+  PaywallProvider,
+  PaywallConfig,
+  SettlementOverrides,
+  VerifiedPayment,
+} from "@x402/core/server";
 
 export { RouteConfigurationError, SETTLEMENT_OVERRIDES_HEADER } from "@x402/core/server";
 

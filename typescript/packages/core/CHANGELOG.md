@@ -1,5 +1,16 @@
 # @x402/core Changelog
 
+## 2.35.0
+
+### Minor Changes
+
+- [0bab090](https://github.com/x402-foundation/x402/commit/0bab090): Add optional `paymentPayload` to `PaymentCreationFailureContext` (populated when payload creation fails after `schemeNetworkClient.createPaymentPayload` returns, e.g. during extension enrichment or `afterPaymentCreation` hooks) and optional `delivered` to `PaymentResponseContext` (populated as `status >= 200 && status < 300` by `x402HTTPClient.processPaymentResult`). ([#4723](https://github.com/x402-foundation/x402/pull/4723)) - Thanks [@phdargen](https://github.com/phdargen) and [@cursoragent](https://github.com/cursoragent)!
+- [f3145f7](https://github.com/x402-foundation/x402/commit/f3145f7): Read payment headers in `x402HTTPClient.processResponse()` when a response has a JSON content type but no body. ([#4779](https://github.com/x402-foundation/x402/pull/4779)) - Thanks [@fonecc](https://github.com/fonecc)!
+- [0f25b57](https://github.com/x402-foundation/x402/commit/0f25b57): Report `ResponseBodyTooLargeError` immediately when a response exceeds the byte limit, even if cancelling the stream stalls or fails. ([#4738](https://github.com/x402-foundation/x402/pull/4738)) - Thanks [@fonecc](https://github.com/fonecc)!
+- [3b64a24](https://github.com/x402-foundation/x402/commit/3b64a24): Fixed TypeScript projects using `moduleResolution` `"node"` so current packages expose declarations at their public entrypoints. HTTP package `types` fields now point to shipped CJS declarations, and `typesVersions` maps every current public subpath to its shipped CJS declaration. Modern `exports` resolution is unchanged; frozen legacy packages are not modified. ([#4192](https://github.com/x402-foundation/x402/pull/4192)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+- [4732af1](https://github.com/x402-foundation/x402/commit/4732af1): Fixed payment creation hooks to share a context per call and notify failure hooks for cleanup when a before hook aborts or throws, without allowing recovery to override the rejection. ([#3898](https://github.com/x402-foundation/x402/pull/3898)) - Thanks [@0204zll](https://github.com/0204zll)!
+- [7741e7f](https://github.com/x402-foundation/x402/commit/7741e7f): Accept prices and percents (`"10%"`) for SVM exact split receiver amounts, resolved to base units on the server. ([#4732](https://github.com/x402-foundation/x402/pull/4732)) - Thanks [@PhilBot402](https://github.com/PhilBot402) and [@phdargen](https://github.com/phdargen)!
+
 ## 2.34.0
 
 ### Minor Changes

@@ -1,4 +1,5 @@
 import { x402Facilitator } from "@x402/core/facilitator";
+import { LocalFacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware, x402ResourceServer } from "@x402/express";
 import { toFacilitatorEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/facilitator";
@@ -61,11 +62,10 @@ app.use(
         mimeType: "application/json",
       },
     },
-    new x402ResourceServer({
-      verify: facilitator.verify.bind(facilitator),
-      settle: facilitator.settle.bind(facilitator),
-      getSupported: async () => facilitator.getSupported(),
-    }).register("eip155:84532", new ExactEvmServerScheme()),
+    new x402ResourceServer(new LocalFacilitatorClient(facilitator)).register(
+      "eip155:84532",
+      new ExactEvmServerScheme(),
+    ),
   ),
 );
 

@@ -275,9 +275,8 @@ func (f *ExactEvmScheme) settleEIP3009(
 	if err != nil {
 		reason := parseEIP3009TransferError(err)
 		switch {
-		// A short relayer balance is reported on its own, whatever the broadcast error was: this
-		// checks the balance and does not classify the error, so a transport or nonce failure
-		// reports it too. Failures that already have a specific reason cause no extra reads.
+		// Ambiguous broadcast failures also report a short relayer native balance.
+		// Failures that already have a specific reason skip the extra reads.
 		case (reason == ErrInvalidSignature || reason == ErrFailedToExecuteTransfer) &&
 			facilitatorCannotCoverTransferGas(ctx, f.signer, tokenAddress, parsedAuthorization, sigData, dataSuffix):
 			reason = ErrFacilitatorInsufficientBalance

@@ -4,8 +4,8 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from x402.mcp import PaymentRequiredError, x402MCPClientSync
-from x402.schemas import PaymentPayload, PaymentRequired
+from x402.mcp import MCPToolCallResult, PaymentRequiredError, x402MCPClientSync
+from x402.schemas import PaymentPayload, PaymentRequired, SettleResponse
 
 
 class MockMCPClient:
@@ -27,6 +27,26 @@ class MockPaymentClient:
     def __init__(self):
         """Initialize mock client."""
         self.create_payment_payload = Mock()
+
+
+def test_mcp_tool_call_result_preserves_positional_constructor():
+    content = [{"type": "text", "text": "success"}]
+    receipt = SettleResponse(success=True, transaction="0xtx", network="eip155:84532")
+    raw_result = object()
+
+    result = MCPToolCallResult(content, False, receipt, True, raw_result)
+
+    assert result.content is content
+    assert result.is_error is False
+    assert result.payment_response is receipt
+    assert result.payment_made is True
+    assert result.raw_result is raw_result
+    assert result.structured_content is None
+
+
+def test_mcp_tool_call_result_rejects_positional_structured_content():
+    with pytest.raises(TypeError):
+        MCPToolCallResult([], False, None, False, None, {})
 
 
 def test_x402_mcp_client_free_tool():

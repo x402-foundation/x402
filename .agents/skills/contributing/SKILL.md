@@ -43,7 +43,7 @@ description: Guidelines and conventions for contributing to the x402 codebase. U
 - Do not add references to a specific facilitator, vendor, or third-party service to code, docs, examples or e2e tests, apart from the listings in `docs/dev-tools/`. Limits or behavior specific to one facilitator belong in that facilitator's docs, not in the SDK.
 - Third-party SDKs are not added to the e2e harness.
 - The public `x402.org` facilitator is for testnets only.
-- The ecosystem page no longer accepts submissions. Third-party facilitators, SDKs, extensions and utilities are listed in [`docs/dev-tools/`](../../../docs/dev-tools/); only packages that read or write `extensions` go in the [extensions table](../../../docs/dev-tools/third-party-extensions.md).
+- The ecosystem page no longer accepts submissions. Listings of third-party facilitators, SDKs, extensions and utilities are requested with the [form in the community-tools repository](https://github.com/x402-foundation/community-tools/issues/new/choose). Do not open a PR that adds one to [`docs/dev-tools/`](../../../docs/dev-tools/); it will be closed.
 
 ## Comments
 
@@ -69,6 +69,7 @@ Follow the repository AI-assisted contribution policy in [CONTRIBUTING.md](../..
 
 - Add a test that fails before the fix and passes after it.
 - Don't write tests for what the type system already guarantees, or tests that only restate hard-coded constants.
+- Don't write tests for examples, neither in `examples/` nor as SDK tests that run code from the docs or docstrings. Run the example yourself and say so in the PR description.
 - Cover edge cases, not only happy path.
 
 ## Commits and PRs

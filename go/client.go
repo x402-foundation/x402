@@ -215,9 +215,8 @@ func paymentRequiredFromContext(ctx context.Context) (types.PaymentRequired, boo
 	return required, ok
 }
 
-// runBeforePaymentCreationHooks runs the before hooks in order. When one aborts
-// or returns an error, the failure hooks are notified for cleanup and that
-// rejection is returned.
+// runBeforePaymentCreationHooks runs the before hooks in order. An abort or
+// error notifies the failure hooks for cleanup and returns that rejection.
 func (c *x402Client) runBeforePaymentCreationHooks(
 	ctx context.Context,
 	creationCtx PaymentCreationContext,
@@ -241,12 +240,8 @@ func (c *x402Client) runBeforePaymentCreationHooks(
 	return nil
 }
 
-// notifyCreationFailure tells every user failure hook that a before hook
-// rejected the payment. The rejection stands: a recovered payload is not used,
-// and a failing hook neither replaces the rejection nor keeps the remaining
-// hooks from cleaning up. The scheme's PaymentCreationFailureHandler is not
-// called: no payload build was attempted, and schemes have no before hooks
-// whose state it would have to release.
+// notifyCreationFailure runs every user failure hook after a before-hook rejection.
+// Recovery is ignored, and the scheme failure handler is not called.
 func (c *x402Client) notifyCreationFailure(
 	ctx context.Context,
 	failureCtx PaymentCreationFailureContext,
@@ -301,6 +296,47 @@ func recoverCreationFailure[T any](
 		}
 	}
 	return zero, false, nil
+}
+
+// finishAfterPaymentCreation surfaces completion-hook errors. Recovery may
+// substitute a payload, but must not recreate or undo the original payment.
+func finishAfterPaymentCreation[T PaymentPayloadView](
+	c *x402Client,
+	ctx context.Context,
+	scheme any,
+	creationCtx PaymentCreationContext,
+	payload T,
+) (T, error) {
+	var zero T
+	var hookErr error
+	for _, hook := range c.afterPaymentCreationHooks {
+		hookErr = hook(PaymentCreatedContext{
+			PaymentCreationContext: creationCtx,
+			Payload:                payload,
+		})
+		if hookErr != nil {
+			break
+		}
+	}
+	if hookErr == nil {
+		return payload, nil
+	}
+	failureCtx := PaymentCreationFailureContext{
+		PaymentCreationContext: creationCtx,
+		Error:                  hookErr,
+	}
+	// V2 failure hooks need the payload that already exists. V1 has no field for it.
+	if created, ok := any(payload).(types.PaymentPayload); ok {
+		failureCtx.PaymentPayload = &created
+	}
+	recovered, recoveredOK, recoverErr := recoverCreationFailure[T](c, ctx, scheme, failureCtx)
+	if recoverErr != nil {
+		return zero, recoverErr
+	}
+	if recoveredOK {
+		return recovered, nil
+	}
+	return zero, hookErr
 }
 
 // HandlePaymentResponse dispatches the OnPaymentResponse lifecycle for a paid
@@ -764,13 +800,7 @@ func (c *x402Client) CreatePaymentPayloadV1(
 		return types.PaymentPayloadV1{}, err
 	}
 
-	for _, hook := range c.afterPaymentCreationHooks {
-		_ = hook(PaymentCreatedContext{
-			PaymentCreationContext: creationCtxV1,
-			Payload:                payload,
-		})
-	}
-	return payload, nil
+	return finishAfterPaymentCreation[types.PaymentPayloadV1](c, ctx, client, creationCtxV1, payload)
 }
 
 // CreatePaymentPayload creates a payment payload (V2, default)
@@ -853,13 +883,7 @@ func (c *x402Client) CreatePaymentPayload(
 	}
 	partial = enriched
 
-	for _, hook := range c.afterPaymentCreationHooks {
-		_ = hook(PaymentCreatedContext{
-			PaymentCreationContext: creationCtxV2,
-			Payload:                partial,
-		})
-	}
-	return partial, nil
+	return finishAfterPaymentCreation[types.PaymentPayload](c, ctx, client, creationCtxV2, partial)
 }
 
 // GetRegisteredSchemes returns a list of registered schemes for debugging

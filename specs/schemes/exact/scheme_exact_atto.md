@@ -49,7 +49,7 @@ Use the standard [v2 `PaymentRequirements`](../../x402-specification-v2.md) with
   "scheme": "exact",
   "network": "atto:local",
   "amount": "500000000",
-  "asset": "atto",
+  "asset": "ATTO",
   "payTo": "atto://aaqccirdeqssmjzifevcwlbnfyxtamjsgm2dknrxha4tuoz4hu7d76lv23r6q",
   "maxTimeoutSeconds": 60,
   "extra": {}
@@ -59,7 +59,7 @@ Use the standard [v2 `PaymentRequirements`](../../x402-specification-v2.md) with
 - `scheme` MUST be `"exact"`.
 - `network` MUST be one of the Atto CAIP-2 identifiers above.
 - `amount` MUST be the exact required amount in raw Atto units, encoded as an x402 decimal string.
-- `asset` MUST be `"atto"` for this native-asset method.
+- `asset` MUST be `"ATTO"` for this native-asset method.
 - `payTo` MUST be the recipient Atto address in canonical `atto://` form.
 - `maxTimeoutSeconds` MUST be a finite positive integer. The x402 acceptance deadline in epoch milliseconds is
   `block.timestamp + 1000 * maxTimeoutSeconds`, computed with exact arithmetic without overflow.
@@ -164,7 +164,7 @@ rules 12–15; it does not admit a new payment or broadcast.
 2. **Scheme.** The selected scheme MUST be `"exact"`. Failure: `invalid_scheme`.
 3. **Network.** The selected network MUST be a supported Atto identifier above, and the decoded native block network MUST
    correspond to it. Failure: `invalid_network`.
-4. **Requirements.** `asset` MUST be `"atto"`; `payTo` MUST be canonical; `amount` MUST be a positive decimal string within
+4. **Requirements.** `asset` MUST be `"ATTO"`; `payTo` MUST be canonical; `amount` MUST be a positive decimal string within
    the native monetary range; and `maxTimeoutSeconds` MUST be a finite positive integer. The transfer method MUST resolve
    to `"native"` and flow to `"authorization"`. Failure: `invalid_payment_requirements`.
 5. **Accepted requirements.** `accepted` MUST match `paymentRequirements` for `scheme`, `network`, `asset`, `payTo`,
