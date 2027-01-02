@@ -507,7 +507,7 @@ List discoverable x402 resources from the Bazaar.
 
 | Parameter | Type     | Required | Description                                 | Default |
 | --------- | -------- | -------- | ------------------------------------------- | ------- |
-| `type`    | `string` | Optional | Filter by resource type (`http` or `mcp`)    | -       |
+| `type`    | `string` | Optional | Filter by resource type (currently `http` or `mcp`) | -       |
 | `payTo`   | `string` | Optional | Filter by payment recipient address          | -       |
 | `scheme`  | `string` | Optional | Filter by payment scheme (e.g., "exact")    | -       |
 | `network` | `string` | Optional | Filter by payment network (e.g., "eip155:8453") | -   |
@@ -576,10 +576,10 @@ Search semantics are defined in the Bazaar extension specification at
 | `resources` | `array` | Required | Discovered resources (§8.3) |
 | `partialResults` | `boolean` | Optional | `true` when additional matching resources were omitted from this response |
 | `pagination` | `object` or `null` | Optional | Present only when the facilitator paginates search results |
-| `pagination.limit` | `number` | Required when `pagination` is an object | Number of results in this page |
+| `pagination.limit` | `number` | Required when `pagination` is an object | Equal to the number of entries in `resources` |
 | `pagination.cursor` | `string` or `null` | Required when `pagination` is an object | Continuation token for the next page, or `null` when there is none |
 
-A facilitator MAY ignore `limit` and `cursor`, or return fewer results than requested. `partialResults: true` means matching resources were truncated; an absent or `null` `pagination` is not an error.
+A facilitator MAY ignore `limit` and `cursor`, or return fewer results than requested. When `pagination` is present, `pagination.limit` equals the number of entries in `resources`, not the requested or echoed `limit`. `partialResults: true` means matching resources were truncated; an absent or `null` `pagination` is not an error.
 
 ### 8.3 Discovered Resource Fields
 
@@ -588,7 +588,7 @@ Each entry in the `items` array of a list response (§8.1) and the `resources` a
 | Field Name    | Type     | Required | Description                                                     |
 | ------------- | -------- | -------- | --------------------------------------------------------------- |
 | `resource`    | `string` | Required | The resource URL or identifier being monetized. For `mcp` resources, the MCP server URL, optionally with a facilitator-chosen fragment (see MCP tool identity below) |
-| `type`        | `string` | Required | Resource type: `http` or `mcp`                                  |
+| `type`        | `string` | Required | Resource type: currently `http` or `mcp`                        |
 | `x402Version` | `number` | Required | Protocol version supported by the resource                      |
 | `accepts`     | `array`  | Required | Array of PaymentRequirements objects specifying payment methods |
 | `lastUpdated` | `string` | Required | ISO 8601 timestamp of when the catalog record last changed      |
@@ -599,7 +599,11 @@ Each entry in the `items` array of a list response (§8.1) and the `resources` a
 | `iconUrl`     | `string` | Optional | Absolute `http` or `https` URL to a service icon                |
 | `extensions`  | `object` | Optional | Additional extension payloads associated with this discovered resource |
 
-**MCP tool identity.** For `type: "mcp"`, the tool is identified by the tuple (`resource` without its fragment, `extensions.bazaar.info.input.toolName`); see the [bazaar extension](extensions/bazaar.md). Facilitators MAY store `resource` with or without a `#toolName` fragment, and the stored string stays intact — the fragment drops out only when the identity tuple is built. Readers cut `resource` at the first `#`, if any, and compare the remainder verbatim, together with `extensions.bazaar.info.input.toolName`. No normalization of scheme, host, path, or query is applied (no trailing-slash, case, percent-encoding, or default-port normalization): `https://x/y#tool` and `https://x/y` identify the same resource, while `https://x/y/` identifies a different one. Clients MUST take the tool name from `extensions.bazaar.info.input.toolName` and MUST NOT parse it from `resource`; a fragment in `resource` is chosen by the facilitator and carries no meaning.
+**`type`.** `type` is an open-ended `string`; `http` and `mcp` are the values currently in use. Readers MUST NOT reject a record because its `type` is unrecognized — the same posture as unknown members.
+
+**Descriptive fields.** `serviceName`, `tags`, and `iconUrl` are the same fields, with the same limits, as `ResourceInfo` in §5.1.2 (`serviceName`: printable ASCII, at most 32 characters; `tags`: at most 5 entries, each printable ASCII of at most 32 characters; `iconUrl`: at most 2048 characters). The soft-drop rules in the bazaar extension's *Service Metadata on `resource`* section apply when a facilitator extracts them.
+
+**MCP tool identity.** For `type: "mcp"`, the tool is identified by the tuple (`resource` without its fragment, `extensions.bazaar.info.input.toolName`); see the [bazaar extension](extensions/bazaar.md). Facilitators MAY store `resource` with or without a `#toolName` fragment, and the stored string stays intact — the fragment drops out only when the identity tuple is built. Readers cut `resource` at the first `#`, if any, and compare the remainder verbatim, together with `extensions.bazaar.info.input.toolName`. `resource` may contain more than one `#` (some live records have the form `url#tool#tool`), so the rule is cutting at the first `#`, not stripping a trailing fragment: a trailing-fragment strip such as `rsplit('#', 1)` would leave `url#tool` as the base and count one tool twice. No normalization of scheme, host, path, or query is applied (no trailing-slash, case, percent-encoding, or default-port normalization): `https://x/y#tool` and `https://x/y` identify the same resource, while `https://x/y/` identifies a different one. Clients MUST take the tool name from `extensions.bazaar.info.input.toolName` and MUST NOT parse it from `resource`; a fragment in `resource` is chosen by the facilitator and carries no meaning.
 
 **Unknown members.** Readers MUST ignore object members they do not recognize. Members not listed above — for example, a facilitator-specific `quality` object found in some live records — are non-normative.
 
