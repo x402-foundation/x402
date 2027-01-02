@@ -36,15 +36,20 @@ interface ClosedDeny {
  * precedence order (the host's own kills first, then unsolicited signal
  * death, then non-zero exit, then the stdout parse and schema checks).
  *
+ * The timeout and the stdout bound settle the decision themselves rather than
+ * waiting for the child's `close` event: `close` needs every writer of the
+ * stdout pipe to be gone, and a descendant the verifier command left behind
+ * (a wrapper such as `sh -c` or `npx`) can hold that pipe open indefinitely.
+ *
  * @param request - The verifier request object, serialized as one JSON document
  * @param options - Verifier command and host-enforced bounds
- * @param reserveNonces - Reserve-before-act callback for allow verdicts carrying `consume_nonces`
+ * @param reserveNonces - Reserve-before-act callback for allow verdicts carrying `consume_nonces`. Default: `options.reserveNonces`
  * @returns The closed decision: allow, a relayed verifier deny code, or a fail-closed class
  */
 export function runEvcVerifier(
   request: unknown,
   options: CommandVerifierOptions,
-  reserveNonces?: (entries: EvcNonceEntry[]) => boolean | Promise<boolean>,
+  reserveNonces: CommandVerifierOptions["reserveNonces"] = options.reserveNonces,
 ): Promise<EvcDecision> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_VERIFIER_TIMEOUT_MS;
   const maxStdoutBytes = options.maxStdoutBytes ?? DEFAULT_VERIFIER_MAX_STDOUT_BYTES;
@@ -56,7 +61,12 @@ export function runEvcVerifier(
   return new Promise(resolve => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
+      // On POSIX the verifier leads its own process group so a host kill
+      // reaches the descendants it spawned, not only the direct child.
+      child = spawn(command, args, {
+        stdio: ["pipe", "pipe", "inherit"],
+        detached: process.platform !== "win32",
+      });
     } catch {
       resolve({ decision: "deny", failureClass: "spawn_error" });
       return;
@@ -64,8 +74,6 @@ export function runEvcVerifier(
 
     const chunks: Buffer[] = [];
     let bytes = 0;
-    let overflow = false;
-    let timedOut = false;
     let settled = false;
 
     /**
@@ -80,18 +88,27 @@ export function runEvcVerifier(
       resolve(decision);
     };
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, timeoutMs);
+    /**
+     * Kill the verifier and its process group, release the stdout pipe, and
+     * settle with the host-detected failure class without waiting for `close`.
+     *
+     * @param failureClass - The bound the verifier exceeded
+     */
+    const abandon = (failureClass: "timeout" | "oversize_stdout"): void => {
+      if (settled) return;
+      finish({ decision: "deny", failureClass });
+      killVerifier(child);
+      child.stdout?.destroy();
+    };
+
+    const timer = setTimeout(() => abandon("timeout"), timeoutMs);
 
     child.once("error", () => finish({ decision: "deny", failureClass: "spawn_error" }));
 
     child.stdout?.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
       if (bytes > maxStdoutBytes) {
-        overflow = true;
-        child.kill("SIGKILL");
+        abandon("oversize_stdout");
         return;
       }
       chunks.push(chunk);
@@ -100,8 +117,9 @@ export function runEvcVerifier(
     child.once("close", (code, signal) => {
       void (async () => {
         if (settled) return;
-        if (overflow) return finish({ decision: "deny", failureClass: "oversize_stdout" });
-        if (timedOut) return finish({ decision: "deny", failureClass: "timeout" });
+        // The timeout bounds the verifier subprocess, which has now exited
+        // and released stdout. It does not bound the host's own reservation.
+        clearTimeout(timer);
         if (signal !== null) return finish({ decision: "deny", failureClass: "signal_death" });
         if (code !== 0) return finish({ decision: "deny", failureClass: "nonzero_exit" });
 
@@ -134,6 +152,28 @@ export function runEvcVerifier(
     child.stdin?.on("error", () => {});
     child.stdin?.end(JSON.stringify(request));
   });
+}
+
+/**
+ * Kill the verifier with SIGKILL. On POSIX the signal goes to the process
+ * group the verifier leads, falling back to the direct child when the group
+ * is already gone; Windows has no process groups, so only the child is killed.
+ * Nothing is signaled once the verifier has exited: its pid, and so its
+ * process-group id, may by then belong to an unrelated process.
+ *
+ * @param child - The spawned verifier
+ */
+function killVerifier(child: ReturnType<typeof spawn>): void {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform !== "win32" && typeof child.pid === "number") {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+      return;
+    } catch {
+      // The group no longer exists; fall through to the direct kill.
+    }
+  }
+  child.kill("SIGKILL");
 }
 
 /**
@@ -210,7 +250,12 @@ function firstValueEnd(s: string): number {
 function isClosedVerdict(value: unknown): value is ClosedAllow | ClosedDeny {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
-  if (record.kind !== undefined && !EVC_VERIFIER_KINDS.has(String(record.kind))) return false;
+  if (
+    record.kind !== undefined &&
+    (typeof record.kind !== "string" || !EVC_VERIFIER_KINDS.has(record.kind))
+  ) {
+    return false;
+  }
 
   if (record.verdict === "allow") {
     if (!Object.keys(record).every(key => ["verdict", "kind", "consume_nonces"].includes(key))) {

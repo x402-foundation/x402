@@ -22,7 +22,7 @@ IETF Internet-Draft `draft-kondoju-evc`) and is not part of x402. Any
 conformant verifier works; the reference implementation is `bolyra verify`.
 The extension implements the contract's HOST side, whose behavior is
 mechanically testable: `npx @bolyra/evc-conformance --host "<command>"` runs
-the published 28-vector host suite.
+the published host suite.
 
 ---
 
@@ -86,27 +86,53 @@ behavior, not an oversight.
 Before facilitator verification, the server:
 
 1. Extracts `evidence` and `nonce` from the echoed info; missing or empty →
-   abort `authorization_evidence_required`.
-2. Validates the challenge HMAC and freshness → abort
+   deny `authorization_evidence_required`.
+2. Validates the challenge HMAC and freshness → deny
    `authorization_evidence_denied: expired`.
 3. Checks its configured audience covers the selected requirement's `payTo`
-   (byte-literal by default) → abort
+   (byte-literal by default) → deny
    `authorization_evidence_denied: request_mismatch`.
-4. Reserves the challenge nonce (reserve-before-act) → replay aborts
+4. Reserves the challenge nonce (reserve-before-act) → replay denies
    `authorization_evidence_denied: nonce_replayed`.
 5. Builds one EVC request — the x402 context (resource, amount, asset,
    network, payee, challenge) rides as an envelope-level `x402_evc` member
    that profile-unaware conformant verifiers ignore — and spawns the
    configured verifier: one JSON request on stdin, one closed verdict on
-   stdout.
+   stdout. `x402_evc.resource` is the payment payload's `resource.url`; it
+   is omitted when the payload carries no non-empty string URL.
 6. A schema-valid verifier deny is relayed unchanged
    (`authorization_evidence_denied: <code>`); every abnormal verifier
    behavior (timeout, output overflow, signal death, non-zero exit,
    malformed or out-of-registry verdict) fails closed
-   (`authorization_evidence_denied: verifier_<class>`).
+   (`authorization_evidence_denied: verifier_<class>`). The timeout and the
+   output bound settle the decision when they are exceeded, without waiting
+   for the verifier's process tree to release its stdout.
+7. An allow carrying `consume_nonces` (a verifier in EVC host nonce mode) is
+   honored only after the host reserves every entry; when the host has no
+   reservation callback configured, or the reservation fails, the decision
+   is `authorization_evidence_denied: verifier_replay`.
 
 An allow returns control to the normal payment flow: evidence authorizes the
 spend, it never substitutes for payment.
+
+A deny in steps 1 to 7 stops before facilitator verification and is reported
+as an invalid verification result carrying the reason string above. The
+server returns it as a skipped result rather than an `abort` directive, so
+`onAfterVerify` hooks still run: a scheme hook that ran earlier in the phase
+and acquired state (EVM `batch-settlement` takes its channel admission lock
+there) receives the call it uses to release it.
+
+When an earlier `onBeforeVerify` hook short-circuits verification (a scheme
+that verifies locally and returns `skip`, such as `batch-settlement`), the
+server runs the same steps in `onAfterVerify` for a valid result, and aborts
+there on any deny. Each payment is gated exactly once.
+
+On that path the deny arrives after the scheme's own verification has
+succeeded, so it is an `onAfterVerify` abort rather than a pre-verification
+deny: the core reports the verification as invalid with the same reason
+string and dispatches `onVerifiedPaymentCanceled` with reason
+`after_verify_aborted`, which lets the scheme release anything it reserved
+during verification. Nothing is settled in either case.
 
 ## Responsibilities
 

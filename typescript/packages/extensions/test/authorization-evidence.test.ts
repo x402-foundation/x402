@@ -22,8 +22,32 @@ import type {
   AuthorizationEvidenceServerOptions,
   AuthorizationEvidenceVerifier,
   EvcDecision,
+  EvcNonceEntry,
   PaymentRequirementLike,
 } from "../src/authorization-evidence";
+import type { PaymentPayload, PaymentRequired, PaymentRequirements } from "@x402/core/types";
+
+const CLIENT_ACCEPTED: PaymentRequirements = {
+  scheme: "exact",
+  network: "eip155:84532",
+  asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+  amount: "25000000",
+  payTo: "api.merchant.example",
+  maxTimeoutSeconds: 60,
+  extra: {},
+};
+
+const CLIENT_PAYLOAD: PaymentPayload = {
+  x402Version: 2,
+  accepted: CLIENT_ACCEPTED,
+  payload: {},
+};
+
+const CLIENT_PAYMENT_REQUIRED: PaymentRequired = {
+  x402Version: 2,
+  resource: { url: "https://api.merchant.example/api/report" },
+  accepts: [CLIENT_ACCEPTED],
+};
 
 const REQUIREMENT: PaymentRequirementLike = {
   network: "base-sepolia",
@@ -64,6 +88,24 @@ function stubOptions(decision: EvcDecision): AuthorizationEvidenceServerOptions 
  */
 function scriptedVerifier(stdout: string): string[] {
   return ["node", "-e", `process.stdout.write(${JSON.stringify(stdout)})`];
+}
+
+/**
+ * Build a verifier command that leaves a descendant holding its stdout pipe
+ * open for `holdMs`, the shape a wrapper such as `sh -c` or `npx` can produce.
+ *
+ * @param stdout - Bytes the verifier itself writes before idling
+ * @param holdMs - How long the verifier and its descendant stay alive
+ * @param escapeGroup - Put the descendant in its own process group, out of a group kill's reach
+ * @returns argv for runEvcVerifier
+ */
+function pipeHoldingVerifier(stdout: string, holdMs: number, escapeGroup = false): string[] {
+  const script = [
+    `require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, ${holdMs})"], { stdio: "inherit", detached: ${escapeGroup} });`,
+    `process.stdout.write(${JSON.stringify(stdout)});`,
+    `setTimeout(() => {}, ${holdMs});`,
+  ].join("");
+  return ["node", "-e", script];
 }
 
 describe("Authorization Evidence Extension", () => {
@@ -135,6 +177,18 @@ describe("Authorization Evidence Extension", () => {
       const nonce = mintChallengeNonce("secret", 2_000_000);
       const tampered = nonce.replace(".2000000.", ".9000000.");
       expect(validateChallengeNonce("secret", tampered, 1_000_000)).toBeUndefined();
+    });
+
+    it.each([
+      ["an uppercase MAC", (mac: string) => mac.toUpperCase()],
+      ["a MAC with trailing non-hex bytes", (mac: string) => `${mac}zz`],
+      ["a MAC with trailing hex bytes", (mac: string) => `${mac}00`],
+    ])("should reject a re-encoding of a valid challenge: %s", (_label, mutate) => {
+      const nonce = mintChallengeNonce("secret", 2_000_000);
+      const parts = nonce.split(".");
+      const variant = [parts[0], parts[1], parts[2], mutate(parts[3])].join(".");
+      expect(variant).not.toBe(nonce);
+      expect(validateChallengeNonce("secret", variant, 1_000_000)).toBeUndefined();
     });
 
     it("should reject a stale challenge", () => {
@@ -229,6 +283,22 @@ describe("Authorization Evidence Extension", () => {
     });
   });
 
+  describe("buildEvidenceVerifierRequest resource", () => {
+    it.each([
+      ["undefined", undefined],
+      ["an empty string", ""],
+    ])("should omit x402_evc.resource for %s", (_label, resource) => {
+      const request = buildEvidenceVerifierRequest(
+        "bundle-bytes",
+        REQUIREMENT,
+        { nonce: "n1", expiresAt: 1_000_100 },
+        resource,
+        stubOptions({ decision: "allow" }),
+      ) as { x402_evc: Record<string, unknown> };
+      expect("resource" in request.x402_evc).toBe(false);
+    });
+  });
+
   describe("runEvcVerifier", () => {
     it("should relay a schema-valid deny", async () => {
       const decision = await runEvcVerifier("{}", {
@@ -262,6 +332,43 @@ describe("Authorization Evidence Extension", () => {
       });
       expect(decision).toEqual({ decision: "deny", failureClass: "oversize_stdout" });
     });
+
+    it("should fail closed when kind is not a string", async () => {
+      const decision = await runEvcVerifier("{}", {
+        command: scriptedVerifier(JSON.stringify({ verdict: "allow", kind: ["classical"] })),
+      });
+      expect(decision).toEqual({ decision: "deny", failureClass: "schema_invalid" });
+    });
+
+    it("should settle the timeout even when a descendant holds stdout open", async () => {
+      const started = Date.now();
+      const decision = await runEvcVerifier("{}", {
+        command: pipeHoldingVerifier("", 4000),
+        timeoutMs: 300,
+      });
+      expect(decision).toEqual({ decision: "deny", failureClass: "timeout" });
+      expect(Date.now() - started).toBeLessThan(2000);
+    });
+
+    it("should settle the timeout when the descendant is outside the verifier's process group", async () => {
+      const started = Date.now();
+      const decision = await runEvcVerifier("{}", {
+        command: pipeHoldingVerifier("", 2500, true),
+        timeoutMs: 300,
+      });
+      expect(decision).toEqual({ decision: "deny", failureClass: "timeout" });
+      expect(Date.now() - started).toBeLessThan(2000);
+    });
+
+    it("should settle the stdout bound even when a descendant holds stdout open", async () => {
+      const started = Date.now();
+      const decision = await runEvcVerifier("{}", {
+        command: pipeHoldingVerifier("x".repeat(2048), 4000),
+        maxStdoutBytes: 1024,
+      });
+      expect(decision).toEqual({ decision: "deny", failureClass: "oversize_stdout" });
+      expect(Date.now() - started).toBeLessThan(2000);
+    });
   });
 
   describe("denialReason", () => {
@@ -279,8 +386,9 @@ describe("Authorization Evidence Extension", () => {
     it("should echo advertised info and attach the evidence", async () => {
       const extension = new AuthorizationEvidenceClientExtension(async () => "presentation");
       const enriched = await extension.enrichPaymentPayload(
-        { extensions: {} },
+        { ...CLIENT_PAYLOAD, extensions: {} },
         {
+          ...CLIENT_PAYMENT_REQUIRED,
           extensions: {
             [AUTHORIZATION_EVIDENCE]: {
               info: { profile: AUTHORIZATION_EVIDENCE_PROFILE, nonce: "n1", expiresAt: 5 },
@@ -300,8 +408,8 @@ describe("Authorization Evidence Extension", () => {
 
     it("should leave routes without the extension untouched", async () => {
       const extension = new AuthorizationEvidenceClientExtension(async () => "presentation");
-      const payload = { extensions: {} };
-      const enriched = await extension.enrichPaymentPayload(payload, {});
+      const payload: PaymentPayload = { ...CLIENT_PAYLOAD, extensions: {} };
+      const enriched = await extension.enrichPaymentPayload(payload, CLIENT_PAYMENT_REQUIRED);
       expect(enriched).toBe(payload);
     });
   });
@@ -322,7 +430,7 @@ describe("Authorization Evidence Extension", () => {
       const context = {
         paymentPayload: {
           x402Version: 2,
-          resource: "/api/report",
+          resource: { url: "https://api.merchant.example/api/report" },
           extensions: {
             [AUTHORIZATION_EVIDENCE]: { info: { nonce, evidence: "presentation" } },
           },
@@ -332,15 +440,274 @@ describe("Authorization Evidence Extension", () => {
       };
       const result = await extension.hooks!.onBeforeVerify!({}, context as never);
       expect(result).toEqual({
-        abort: true,
-        reason: "authorization_evidence_denied: internal_error",
+        skip: true,
+        result: {
+          isValid: false,
+          invalidReason: "authorization_evidence_denied: internal_error",
+        },
       });
+    });
+  });
+
+  describe("gate runs once per payment across beforeVerify and afterVerify", () => {
+    /**
+     * Build an extension over a counting allow verifier plus one payment context.
+     *
+     * @returns The hooks, a fresh context, and the verifier call counter
+     */
+    function harness(): {
+      hooks: NonNullable<
+        ReturnType<typeof createAuthorizationEvidenceResourceServerExtension>["hooks"]
+      >;
+      context: {
+        paymentPayload: object;
+        requirements: PaymentRequirementLike;
+        declaredExtensions: Record<string, unknown>;
+      };
+      calls: () => number;
+    } {
+      let calls = 0;
+      const extension = createAuthorizationEvidenceResourceServerExtension({
+        audience: "api.merchant.example",
+        verifier: {
+          verify: async () => {
+            calls++;
+            return { decision: "allow" };
+          },
+        },
+        now: () => 1_000_000,
+        challengeSecret: "secret",
+      });
+      const nonce = mintChallengeNonce("secret", 1_000_100);
+      const context = {
+        paymentPayload: {
+          x402Version: 2,
+          extensions: {
+            [AUTHORIZATION_EVIDENCE]: { info: { nonce, evidence: "presentation" } },
+          },
+        },
+        requirements: { ...REQUIREMENT },
+        declaredExtensions: {},
+      };
+      return { hooks: extension.hooks!, context, calls: () => calls };
+    }
+    const VALID = { isValid: true, payer: "payer" };
+    const REPLAYED = { abort: true, reason: "authorization_evidence_denied: nonce_replayed" };
+
+    it("should not gate again in afterVerify after beforeVerify allowed", async () => {
+      const { hooks, context, calls } = harness();
+      expect(await hooks.onBeforeVerify!({}, context as never)).toBeUndefined();
+      expect(
+        await hooks.onAfterVerify!({}, { ...context, result: VALID } as never),
+      ).toBeUndefined();
+      expect(calls()).toBe(1);
+    });
+
+    it("should gate in afterVerify when beforeVerify never ran", async () => {
+      const { hooks, context, calls } = harness();
+      expect(
+        await hooks.onAfterVerify!({}, { ...context, result: VALID } as never),
+      ).toBeUndefined();
+      expect(calls()).toBe(1);
+    });
+
+    it("should keep the allow when the verification is recovered after a failure", async () => {
+      const { hooks, context, calls } = harness();
+      await hooks.onBeforeVerify!({}, context as never);
+      // Core hands failure hooks a spread copy, then runs afterVerify from
+      // the original context once another hook recovers a valid result.
+      const failureContext = { ...context, error: new Error("facilitator down") };
+      expect(failureContext).not.toBe(context);
+      expect(
+        await hooks.onAfterVerify!({}, { ...context, result: VALID } as never),
+      ).toBeUndefined();
+      expect(calls()).toBe(1);
+    });
+
+    it("should gate a later verification of the same payload and requirements objects", async () => {
+      const { hooks, context } = harness();
+      // First verification: allowed, and afterVerify never runs (an upfront
+      // or escrow payment flow returns before facilitator verification).
+      expect(await hooks.onBeforeVerify!({}, context as never)).toBeUndefined();
+      // Second verification of the very same objects, reached through a skip:
+      // core builds a new context, so the earlier allow must not carry over.
+      const second = {
+        paymentPayload: context.paymentPayload,
+        requirements: context.requirements,
+        declaredExtensions: context.declaredExtensions,
+        result: VALID,
+      };
+      expect(await hooks.onAfterVerify!({}, second as never)).toEqual(REPLAYED);
+    });
+
+    it("should gate afterVerify when beforeVerify denied the same objects earlier", async () => {
+      const { hooks, context } = harness();
+      const bare = { ...context, paymentPayload: { x402Version: 2 } };
+      expect(await hooks.onBeforeVerify!({}, bare as never)).toEqual({
+        skip: true,
+        result: { isValid: false, invalidReason: "authorization_evidence_required" },
+      });
+      const second = {
+        paymentPayload: bare.paymentPayload,
+        requirements: bare.requirements,
+        declaredExtensions: bare.declaredExtensions,
+        result: VALID,
+      };
+      expect(await hooks.onAfterVerify!({}, second as never)).toEqual({
+        abort: true,
+        reason: "authorization_evidence_required",
+      });
+    });
+
+    it("should not gate an invalid result in afterVerify", async () => {
+      const { hooks, context, calls } = harness();
+      expect(
+        await hooks.onAfterVerify!({}, { ...context, result: { isValid: false } } as never),
+      ).toBeUndefined();
+      expect(calls()).toBe(0);
+    });
+  });
+
+  describe("x402_evc.resource", () => {
+    /**
+     * Run the hook once against a payload and capture the verifier request.
+     *
+     * @param resource - The payload's `resource` member, or undefined to omit it
+     * @returns The `x402_evc` member the verifier received
+     */
+    async function evcContextFor(resource: unknown): Promise<Record<string, unknown>> {
+      let seen: unknown;
+      const extension = createAuthorizationEvidenceResourceServerExtension({
+        audience: "api.merchant.example",
+        verifier: {
+          verify: async request => {
+            seen = request;
+            return { decision: "allow" };
+          },
+        },
+        now: () => 1_000_000,
+        challengeSecret: "secret",
+      });
+      const nonce = mintChallengeNonce("secret", 1_000_100);
+      const context = {
+        paymentPayload: {
+          x402Version: 2,
+          ...(resource !== undefined ? { resource } : {}),
+          extensions: {
+            [AUTHORIZATION_EVIDENCE]: { info: { nonce, evidence: "presentation" } },
+          },
+        },
+        requirements: REQUIREMENT,
+        declaredExtensions: {},
+      };
+      const result = await extension.hooks!.onBeforeVerify!({}, context as never);
+      expect(result).toBeUndefined();
+      return (seen as { x402_evc: Record<string, unknown> }).x402_evc;
+    }
+
+    it("should carry the v2 ResourceInfo url", async () => {
+      const evc = await evcContextFor({
+        url: "https://api.merchant.example/api/report",
+        description: "Report",
+        mimeType: "application/json",
+      });
+      expect(evc.resource).toBe("https://api.merchant.example/api/report");
+    });
+
+    it.each([
+      ["an absent resource", undefined],
+      ["a resource without a url", { description: "Report" }],
+      ["an empty url", { url: "" }],
+      ["a non-string url", { url: 42 }],
+      ["a bare string resource", "/api/report"],
+    ])("should omit the member for %s", async (_label, resource) => {
+      const evc = await evcContextFor(resource);
+      expect("resource" in evc).toBe(false);
     });
   });
 
   describe("createCommandVerifier", () => {
     it("should reject an empty command", () => {
       expect(() => createCommandVerifier({ command: [] })).toThrow(/verifier command/);
+    });
+
+    const HOST_MODE_ALLOW = JSON.stringify({
+      verdict: "allow",
+      consume_nonces: [
+        { issuer_key: "issuer-a", nonce: "n-1", retain_until: 1_000_100 },
+        { issuer_key: "issuer-b", nonce: "n-2", retain_until: 1_000_900 },
+      ],
+    });
+
+    it("should allow a host-nonce-mode verdict once the callback reserves the nonces", async () => {
+      const seen: EvcNonceEntry[][] = [];
+      const verifier = createCommandVerifier({
+        command: scriptedVerifier(HOST_MODE_ALLOW),
+        reserveNonces: entries => {
+          seen.push(entries);
+          return true;
+        },
+      });
+      expect(await verifier.verify({})).toEqual({ decision: "allow" });
+      expect(seen).toEqual([
+        [
+          { issuer_key: "issuer-a", nonce: "n-1", retain_until: 1_000_100 },
+          { issuer_key: "issuer-b", nonce: "n-2", retain_until: 1_000_900 },
+        ],
+      ]);
+    });
+
+    it("should deny replay when a host-nonce-mode verdict arrives with no callback", async () => {
+      const verifier = createCommandVerifier({ command: scriptedVerifier(HOST_MODE_ALLOW) });
+      expect(await verifier.verify({})).toEqual({ decision: "deny", failureClass: "replay" });
+    });
+
+    it("should deny replay when the callback reports a nonce as already seen", async () => {
+      const verifier = createCommandVerifier({
+        command: scriptedVerifier(HOST_MODE_ALLOW),
+        reserveNonces: async () => false,
+      });
+      expect(await verifier.verify({})).toEqual({ decision: "deny", failureClass: "replay" });
+    });
+
+    it("should deny replay when the callback throws", async () => {
+      const verifier = createCommandVerifier({
+        command: scriptedVerifier(HOST_MODE_ALLOW),
+        reserveNonces: async () => {
+          throw new Error("store unavailable");
+        },
+      });
+      expect(await verifier.verify({})).toEqual({ decision: "deny", failureClass: "replay" });
+    });
+
+    it("should not apply the verifier timeout to a reservation that outlasts it", async () => {
+      const verifier = createCommandVerifier({
+        command: scriptedVerifier(HOST_MODE_ALLOW),
+        timeoutMs: 1500,
+        reserveNonces: () => new Promise(resolve => setTimeout(() => resolve(true), 2000)),
+      });
+      expect(await verifier.verify({})).toEqual({ decision: "allow" });
+    });
+
+    it("should honor reserveNonces when runEvcVerifier is called directly", async () => {
+      const decision = await runEvcVerifier(
+        {},
+        { command: scriptedVerifier(HOST_MODE_ALLOW), reserveNonces: () => true },
+      );
+      expect(decision).toEqual({ decision: "allow" });
+    });
+
+    it("should not call the callback for a verdict without consume_nonces", async () => {
+      let called = false;
+      const verifier = createCommandVerifier({
+        command: scriptedVerifier(JSON.stringify({ verdict: "allow" })),
+        reserveNonces: () => {
+          called = true;
+          return true;
+        },
+      });
+      expect(await verifier.verify({})).toEqual({ decision: "allow" });
+      expect(called).toBe(false);
     });
   });
 });
@@ -393,7 +760,7 @@ describe("payment binding inputs (§19-style carriage)", () => {
   });
 
   it("includes x402_evc.payment only when inputs exist", () => {
-    const options = {
+    const options: AuthorizationEvidenceServerOptions = {
       audience: "api.merchant.example",
       verifier: { verify: async () => ({ decision: "allow" }) },
     };

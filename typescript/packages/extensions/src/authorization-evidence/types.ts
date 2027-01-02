@@ -89,6 +89,16 @@ export interface CommandVerifierOptions {
   timeoutMs?: number;
   /** stdout bound the host enforces. Default {@link DEFAULT_VERIFIER_MAX_STDOUT_BYTES}. */
   maxStdoutBytes?: number;
+  /**
+   * Reserve-before-act callback for a verifier running in EVC host nonce
+   * mode (EVC section 8), where the verifier does not persist nonces itself
+   * and returns an allow carrying `consume_nonces`. It must atomically record
+   * every entry, honoring each entry's own `retain_until`, and return false
+   * when ANY was already present. Without it, an allow that carries
+   * `consume_nonces` fails closed as `replay`; a verifier that burns nonces
+   * locally never sends `consume_nonces` and needs no callback.
+   */
+  reserveNonces?: (entries: EvcNonceEntry[]) => boolean | Promise<boolean>;
 }
 
 /**

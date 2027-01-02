@@ -8,7 +8,11 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import type { PaymentRequiredContext, ResourceServerExtension } from "@x402/core/types";
+import type {
+  PaymentRequiredContext,
+  ResourceServerExtension,
+  VerifyContext,
+} from "@x402/core/types";
 import { decideAuthorizationEvidence, createInMemoryNonceStore, denialReason } from "./verify";
 import type { EvidenceChallenge } from "./verify";
 import { AUTHORIZATION_EVIDENCE, DEFAULT_CHALLENGE_TTL_SECONDS } from "./types";
@@ -52,11 +56,62 @@ export function defaultExtractPaymentBinding(
 }
 
 /**
+ * Marks one verification as already allowed by the beforeVerify gate. The
+ * core builds a fresh context object for every `verifyPayment` call and
+ * derives the afterVerify context from it by spreading, which copies
+ * enumerable symbol keys. Keying on the payload or requirements objects
+ * instead would outlive the call: a caller can verify the same objects
+ * again, and the earlier allow must not carry over. If the mark is ever
+ * lost, afterVerify runs the gate again and the burned challenge nonce
+ * denies the payment: the failure direction is closed.
+ */
+const DECIDED = Symbol("authorization-evidence.decided");
+
+/**
+ * Record that the gate allowed the verification this context belongs to.
+ *
+ * @param context - The beforeVerify context of the current verification
+ */
+function markDecided(context: VerifyContext): void {
+  try {
+    (context as unknown as Record<symbol, unknown>)[DECIDED] = true;
+  } catch {
+    // A frozen context cannot carry the mark; afterVerify then re-runs the
+    // gate and denies, which is the closed direction.
+  }
+}
+
+/**
+ * Report whether the gate already allowed the verification a context belongs to.
+ *
+ * @param context - An afterVerify context
+ * @returns Whether beforeVerify allowed this same verification
+ */
+function wasDecided(context: VerifyContext): boolean {
+  return (context as unknown as Record<symbol, unknown>)[DECIDED] === true;
+}
+
+/**
+ * Read the protected resource's URL from a v2 payment payload, where
+ * `resource` is a `ResourceInfo` object rather than a string.
+ *
+ * @param paymentPayload - The presented x402 payment payload
+ * @returns The URL, or undefined when the payload carries no non-empty string URL
+ */
+function resourceUrlOf(paymentPayload: unknown): string | undefined {
+  const resource = (paymentPayload as { resource?: unknown } | null)?.resource;
+  if (resource === null || typeof resource !== "object") return undefined;
+  const url = (resource as { url?: unknown }).url;
+  return typeof url === "string" && url.length > 0 ? url : undefined;
+}
+
+/**
  * Create the authorization-evidence resource-server extension. Declaring the
  * extension on a route makes evidence mandatory there: v2 payments without a
  * valid presentation are aborted before facilitator verification, and v1
  * payments (which cannot carry extensions) are always aborted on declared
- * routes.
+ * routes. When an earlier hook short-circuits verification, the same gate
+ * runs after that hook's result instead, before the payment is accepted.
  *
  * @param options - Verifier, audience, and policy configuration
  * @returns The extension to pass to `registerExtension`
@@ -73,7 +128,6 @@ export function createAuthorizationEvidenceResourceServerExtension(
   const challengeSecret = options.challengeSecret ?? randomBytes(32).toString("hex");
   const now = options.now ?? ((): number => Math.floor(Date.now() / 1000));
   const nonceStore = options.nonceStore ?? createInMemoryNonceStore(now);
-
   return {
     key: AUTHORIZATION_EVIDENCE,
     dynamicInfoFields: ["nonce", "expiresAt"],
@@ -91,63 +145,93 @@ export function createAuthorizationEvidenceResourceServerExtension(
       };
     },
     hooks: {
-      // The entire hook is wrapped fail-closed: a throw escaping onBeforeVerify
-      // is logged and IGNORED by the core (verification would continue), so a
-      // throwing operator callback, custom verifier, or nonce store must
-      // become a deny here, never an escape.
       onBeforeVerify: async (_declaration, context) => {
-        try {
-          return await gate();
-        } catch {
-          return { abort: true, reason: "authorization_evidence_denied: internal_error" };
+        const directive = await decide(context);
+        if (directive === undefined) {
+          markDecided(context);
+          return;
         }
-
-        /**
-         * Run the evidence gate for this verification.
-         *
-         * @returns The hook directive: undefined to continue, or an abort
-         */
-        async function gate(): Promise<void | { abort: true; reason: string }> {
-          // v1 payloads cannot carry extensions, so a declared route always
-          // fails closed for them.
-          if (context.paymentPayload.x402Version !== 2) {
-            return { abort: true, reason: "authorization_evidence_required" };
-          }
-          const echoed = (
-            context.paymentPayload.extensions as
-              | Record<string, { info?: Record<string, unknown> } | undefined>
-              | undefined
-          )?.[AUTHORIZATION_EVIDENCE]?.info;
-          const evidence = echoed?.evidence;
-          const nonce = echoed?.nonce;
-          if (typeof evidence !== "string" || evidence.length === 0 || typeof nonce !== "string") {
-            return { abort: true, reason: "authorization_evidence_required" };
-          }
-
-          const challenge = validateChallengeNonce(challengeSecret, nonce, now());
-          if (!challenge) {
-            return { abort: true, reason: "authorization_evidence_denied: expired" };
-          }
-
-          const requirement = context.requirements as unknown as PaymentRequirementLike;
-          const payment = (options.extractPaymentBinding ?? defaultExtractPaymentBinding)(
-            context.paymentPayload,
-          );
-          const decision = await decideAuthorizationEvidence(
-            evidence,
-            requirement,
-            challenge,
-            String((context.paymentPayload as { resource?: unknown }).resource ?? ""),
-            options,
-            nonceStore,
-            payment,
-          );
-          if (decision.decision === "allow") return;
-          return { abort: true, reason: denialReason(decision) };
-        }
+        // A deny is returned as an invalid verification result rather than an
+        // `abort`. Both stop before facilitator verification and report the
+        // same reason, but an abort ends the phase with no further hooks,
+        // while a skipped result still runs afterVerify. A scheme hook that
+        // ran earlier in this phase and acquired state (EVM batch-settlement
+        // takes its channel admission lock here) needs that call to release it.
+        return { skip: true, result: { isValid: false, invalidReason: directive.reason } };
+      },
+      // An earlier beforeVerify hook can return `skip` (a scheme that verifies
+      // locally, such as batch-settlement), which ends that phase before this
+      // extension's hook runs. The afterVerify phase still runs on that path,
+      // so the gate decides there unless beforeVerify already allowed this
+      // same verification.
+      onAfterVerify: async (_declaration, context) => {
+        if (wasDecided(context)) return;
+        if (!context.result.isValid) return;
+        return decide(context);
       },
     },
   };
+
+  /**
+   * Run the evidence gate, converting any throw into a deny. The core logs
+   * and ignores a throw from an afterVerify hook, so a throwing operator
+   * callback, custom verifier, or nonce store must become an abort here.
+   *
+   * @param context - The verification context for this payment
+   * @returns The hook directive: undefined to continue, or an abort
+   */
+  async function decide(context: VerifyContext): Promise<void | { abort: true; reason: string }> {
+    try {
+      return await gate(context);
+    } catch {
+      return { abort: true, reason: "authorization_evidence_denied: internal_error" };
+    }
+  }
+
+  /**
+   * Run the evidence gate for this verification.
+   *
+   * @param context - The verification context for this payment
+   * @returns The hook directive: undefined to continue, or an abort
+   */
+  async function gate(context: VerifyContext): Promise<void | { abort: true; reason: string }> {
+    // v1 payloads cannot carry extensions, so a declared route always
+    // fails closed for them.
+    if (context.paymentPayload.x402Version !== 2) {
+      return { abort: true, reason: "authorization_evidence_required" };
+    }
+    const echoed = (
+      context.paymentPayload.extensions as
+        | Record<string, { info?: Record<string, unknown> } | undefined>
+        | undefined
+    )?.[AUTHORIZATION_EVIDENCE]?.info;
+    const evidence = echoed?.evidence;
+    const nonce = echoed?.nonce;
+    if (typeof evidence !== "string" || evidence.length === 0 || typeof nonce !== "string") {
+      return { abort: true, reason: "authorization_evidence_required" };
+    }
+
+    const challenge = validateChallengeNonce(challengeSecret, nonce, now());
+    if (!challenge) {
+      return { abort: true, reason: "authorization_evidence_denied: expired" };
+    }
+
+    const requirement = context.requirements as unknown as PaymentRequirementLike;
+    const payment = (options.extractPaymentBinding ?? defaultExtractPaymentBinding)(
+      context.paymentPayload,
+    );
+    const decision = await decideAuthorizationEvidence(
+      evidence,
+      requirement,
+      challenge,
+      resourceUrlOf(context.paymentPayload),
+      options,
+      nonceStore,
+      payment,
+    );
+    if (decision.decision === "allow") return;
+    return { abort: true, reason: denialReason(decision) };
+  }
 }
 
 /**
@@ -182,8 +266,15 @@ export function validateChallengeNonce(
   if (parts.length !== 4 || parts[0] !== "v0") return undefined;
   const expiresAt = Number(parts[1]);
   if (!Number.isInteger(expiresAt)) return undefined;
-  const expected = createHmac("sha256", secret).update(`${parts[1]}.${parts[2]}`).digest();
-  const presented = Buffer.from(parts[3], "hex");
+  // Compare the MAC as the exact text minted, not as decoded bytes: hex
+  // decoding accepts other spellings of the same bytes (uppercase, trailing
+  // characters), and each spelling would be a distinct key in the nonce
+  // store, letting one challenge be presented more than once.
+  const expected = Buffer.from(
+    createHmac("sha256", secret).update(`${parts[1]}.${parts[2]}`).digest("hex"),
+    "utf8",
+  );
+  const presented = Buffer.from(parts[3], "utf8");
   if (presented.length !== expected.length || !timingSafeEqual(presented, expected)) {
     return undefined;
   }

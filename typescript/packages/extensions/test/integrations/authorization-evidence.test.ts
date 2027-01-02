@@ -158,6 +158,160 @@ describe("Authorization Evidence Integration Tests", () => {
     expect(result.invalidReason).toBe("authorization_evidence_denied: scope_exceeded");
   });
 
+  describe("when an earlier hook short-circuits verification", () => {
+    // A scheme's own beforeVerify hook (batch-settlement verifies vouchers
+    // locally) can return `skip`, which ends the beforeVerify phase before
+    // extension hooks run. The evidence gate must still decide the payment.
+    beforeEach(() => {
+      server.onBeforeVerify(async () => ({
+        skip: true,
+        result: { isValid: true, payer: "payer" },
+      }));
+    });
+
+    it("still denies a payment that presents no evidence", async () => {
+      const bareClient = createCashX402Client("payer");
+      const accepts = [buildCashPaymentRequirements(AUDIENCE, "USD", "1")];
+      const declared = declareAuthorizationEvidenceExtension();
+      const paymentRequired = await server.createPaymentRequiredResponse(
+        accepts,
+        RESOURCE,
+        undefined,
+        declared,
+      );
+      const paymentPayload = await bareClient.createPaymentPayload(paymentRequired);
+
+      const result = await server.verifyPayment(paymentPayload, paymentPayload.accepted, declared);
+      expect(result.isValid).toBe(false);
+      expect(result.invalidReason).toBe("authorization_evidence_required");
+    });
+
+    it("still denies a payload object the gate already denied on the normal path", async () => {
+      const normalServer = await buildServer({ verdict: "allow" });
+      const bareClient = createCashX402Client("payer");
+      const accepts = [buildCashPaymentRequirements(AUDIENCE, "USD", "1")];
+      const declared = declareAuthorizationEvidenceExtension();
+      const paymentRequired = await normalServer.createPaymentRequiredResponse(
+        accepts,
+        RESOURCE,
+        undefined,
+        declared,
+      );
+      const paymentPayload = await bareClient.createPaymentPayload(paymentRequired);
+
+      const first = await normalServer.verifyPayment(
+        paymentPayload,
+        paymentPayload.accepted,
+        declared,
+      );
+      expect(first.invalidReason).toBe("authorization_evidence_required");
+
+      normalServer.onBeforeVerify(async () => ({
+        skip: true,
+        result: { isValid: true, payer: "payer" },
+      }));
+      const retry = await normalServer.verifyPayment(
+        paymentPayload,
+        paymentPayload.accepted,
+        declared,
+      );
+      expect(retry.isValid).toBe(false);
+      expect(retry.invalidReason).toBe("authorization_evidence_required");
+    });
+
+    it("still allows a payment whose evidence the verifier allows, exactly once", async () => {
+      const accepts = [buildCashPaymentRequirements(AUDIENCE, "USD", "1")];
+      const declared = declareAuthorizationEvidenceExtension();
+      const paymentRequired = await server.createPaymentRequiredResponse(
+        accepts,
+        RESOURCE,
+        undefined,
+        declared,
+      );
+      const paymentPayload = await client.createPaymentPayload(paymentRequired);
+
+      const first = await server.verifyPayment(paymentPayload, paymentPayload.accepted, declared);
+      expect(first.isValid).toBe(true);
+      const replay = await server.verifyPayment(paymentPayload, paymentPayload.accepted, declared);
+      expect(replay.isValid).toBe(false);
+      expect(replay.invalidReason).toBe("authorization_evidence_denied: nonce_replayed");
+    });
+  });
+
+  it("lets an earlier hook release what it acquired when evidence is denied", async () => {
+    // Shape of a scheme that takes an admission lock in beforeVerify and
+    // releases it in afterVerify (EVM batch-settlement): the hook runs before
+    // extension hooks, so an evidence deny must still reach its afterVerify.
+    let locked = false;
+    server.onBeforeVerify(async () => {
+      if (locked) return { abort: true, reason: "channel_busy" };
+      locked = true;
+    });
+    server.onAfterVerify(async () => {
+      locked = false;
+    });
+
+    const bareClient = createCashX402Client("payer");
+    const accepts = [buildCashPaymentRequirements(AUDIENCE, "USD", "1")];
+    const declared = declareAuthorizationEvidenceExtension();
+    const paymentRequired = await server.createPaymentRequiredResponse(
+      accepts,
+      RESOURCE,
+      undefined,
+      declared,
+    );
+    const paymentPayload = await bareClient.createPaymentPayload(paymentRequired);
+
+    const first = await server.verifyPayment(paymentPayload, paymentPayload.accepted, declared);
+    expect(first.isValid).toBe(false);
+    expect(first.invalidReason).toBe("authorization_evidence_required");
+    expect(locked).toBe(false);
+
+    const retry = await server.verifyPayment(paymentPayload, paymentPayload.accepted, declared);
+    expect(retry.invalidReason).toBe("authorization_evidence_required");
+  });
+
+  it("keeps the evidence allow when a failed facilitator verification is recovered", async () => {
+    const facilitator = new x402Facilitator().register(
+      "x402:cash",
+      new CashSchemeNetworkFacilitator(),
+    );
+    const facilitatorClient = new CashFacilitatorClient(facilitator);
+    facilitatorClient.verify = async () => {
+      throw new Error("facilitator unavailable");
+    };
+    const recovering = new x402ResourceServer(facilitatorClient);
+    recovering.register("x402:cash", new CashSchemeNetworkServer());
+    recovering.registerExtension(
+      createAuthorizationEvidenceResourceServerExtension({
+        audience: AUDIENCE,
+        verifier: createCommandVerifier({ command: scriptedVerifier({ verdict: "allow" }) }),
+      }),
+    );
+    recovering.onVerifyFailure(async () => ({
+      recovered: true,
+      result: { isValid: true, payer: "payer" },
+    }));
+    await recovering.initialize();
+
+    const accepts = [buildCashPaymentRequirements(AUDIENCE, "USD", "1")];
+    const declared = declareAuthorizationEvidenceExtension();
+    const paymentRequired = await recovering.createPaymentRequiredResponse(
+      accepts,
+      RESOURCE,
+      undefined,
+      declared,
+    );
+    const paymentPayload = await client.createPaymentPayload(paymentRequired);
+
+    const result = await recovering.verifyPayment(
+      paymentPayload,
+      paymentPayload.accepted,
+      declared,
+    );
+    expect(result.isValid).toBe(true);
+  });
+
   it("denies a replayed challenge on the second verification", async () => {
     const accepts = [buildCashPaymentRequirements(AUDIENCE, "USD", "1")];
     const declared = declareAuthorizationEvidenceExtension();

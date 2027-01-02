@@ -20,6 +20,9 @@
       ],
       "builder-code": [
         "./dist/cjs/builder-code/index.d.ts"
+      ],
+      "authorization-evidence": [
+        "./dist/cjs/authorization-evidence/index.d.ts"
       ]
     }
   },

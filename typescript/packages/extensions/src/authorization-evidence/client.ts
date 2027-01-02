@@ -5,18 +5,10 @@
  * the agent's evidence presentation to the payment payload.
  */
 
+import type { ClientExtension } from "@x402/core/client";
+import type { PaymentPayload, PaymentRequired } from "@x402/core/types";
 import { AUTHORIZATION_EVIDENCE } from "./types";
 import type { AuthorizationEvidenceInfo } from "./types";
-
-/** The subset of PaymentRequired the client extension reads. */
-interface PaymentRequiredLike {
-  extensions?: Record<string, { info?: AuthorizationEvidenceInfo } | undefined>;
-}
-
-/** The subset of PaymentPayload the client extension writes. */
-interface PaymentPayloadLike {
-  extensions?: Record<string, unknown>;
-}
 
 /** A provider producing the evidence presentation for one payment attempt. */
 export type EvidenceProvider = (info: AuthorizationEvidenceInfo) => string | Promise<string>;
@@ -27,7 +19,7 @@ export type EvidenceProvider = (info: AuthorizationEvidenceInfo) => string | Pro
  * the server's challenge info and its presentation is added to the echoed
  * extension payload.
  */
-export class AuthorizationEvidenceClientExtension {
+export class AuthorizationEvidenceClientExtension implements ClientExtension {
   readonly key = AUTHORIZATION_EVIDENCE;
   private readonly provider: EvidenceProvider;
 
@@ -52,10 +44,14 @@ export class AuthorizationEvidenceClientExtension {
    * @returns The enriched payload
    */
   async enrichPaymentPayload(
-    payload: PaymentPayloadLike,
-    paymentRequired: PaymentRequiredLike,
-  ): Promise<PaymentPayloadLike> {
-    const advertised = paymentRequired.extensions?.[AUTHORIZATION_EVIDENCE]?.info;
+    payload: PaymentPayload,
+    paymentRequired: PaymentRequired,
+  ): Promise<PaymentPayload> {
+    const advertised = (
+      paymentRequired.extensions as
+        | Record<string, { info?: AuthorizationEvidenceInfo } | undefined>
+        | undefined
+    )?.[AUTHORIZATION_EVIDENCE]?.info;
     if (!advertised) return payload;
     const evidence = await this.provider(advertised);
     return {

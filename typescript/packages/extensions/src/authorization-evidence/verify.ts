@@ -78,7 +78,7 @@ export interface EvidenceChallenge {
  * @param evidence - The opaque evidence presentation from the request header
  * @param requirement - The payment requirement being authorized
  * @param challenge - The challenge context minted with the 402
- * @param resource - Identifier of the protected resource
+ * @param resource - URL of the protected resource, or undefined when the payment carried none
  * @param options - Server extension options (audience, program, model, mappers)
  * @param payment - Payment-side binding inputs to carry in `x402_evc.payment`
  * @returns The verifier request object
@@ -87,7 +87,7 @@ export function buildEvidenceVerifierRequest(
   evidence: string,
   requirement: PaymentRequirementLike,
   challenge: EvidenceChallenge,
-  resource: string,
+  resource: string | undefined,
   options: AuthorizationEvidenceServerOptions,
   payment?: PaymentBindingInputs,
 ): unknown {
@@ -105,7 +105,9 @@ export function buildEvidenceVerifierRequest(
     now_unix: (options.now ?? defaultNow)(),
     x402_evc: {
       profile: AUTHORIZATION_EVIDENCE_PROFILE,
-      resource,
+      // Present only when the payment carried a resource URL; never a
+      // placeholder, so a resource-binding verifier sees absence as absence.
+      ...(typeof resource === "string" && resource.length > 0 ? { resource } : {}),
       amount: requirement.amount,
       asset: requirement.asset,
       network: requirement.network,
@@ -128,7 +130,7 @@ export function buildEvidenceVerifierRequest(
  * @param evidence - The opaque evidence presentation from the request header
  * @param requirement - The payment requirement being authorized
  * @param challenge - The challenge context echoed by the client
- * @param resource - Identifier of the protected resource
+ * @param resource - URL of the protected resource, or undefined when the payment carried none
  * @param options - Server extension options
  * @param nonceStore - Reserve-before-act store for the challenge nonce
  * @param payment - Payment-side binding inputs surfaced to the verifier context
@@ -138,7 +140,7 @@ export async function decideAuthorizationEvidence(
   evidence: string,
   requirement: PaymentRequirementLike,
   challenge: EvidenceChallenge,
-  resource: string,
+  resource: string | undefined,
   options: AuthorizationEvidenceServerOptions,
   nonceStore: EvidenceNonceStore,
   payment?: PaymentBindingInputs,
