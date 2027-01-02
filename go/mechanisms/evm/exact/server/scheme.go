@@ -257,6 +257,10 @@ func (s *ExactEvmScheme) EnhancePaymentRequirements(
 			requirements.Extra["version"] = defaultAsset.Version
 		}
 	}
+	_, hasATM := requirements.Extra["assetTransferMethod"]
+	if defaultAsset != nil && defaultAsset.AssetTransferMethod != "" && !hasATM {
+		requirements.Extra["assetTransferMethod"] = string(defaultAsset.AssetTransferMethod)
+	}
 
 	// Copy extensions from supportedKind if provided
 	if supportedKind.Extra != nil {
