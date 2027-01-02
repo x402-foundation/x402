@@ -287,6 +287,7 @@ def create_payment_wrapper(
                         arguments=kwargs,
                         payment_requirements=settlement_requirements,
                         payment_payload=payload,
+                        payer=verify_result.payer,
                     )
                     try:
                         proceed = hooks.on_before_execution(hook_ctx)
@@ -378,6 +379,7 @@ def create_payment_wrapper(
                         payment_requirements=settlement_requirements,
                         payment_payload=payload,
                         result=mcp_result,
+                        payer=verify_result.payer,
                     )
                     coro = hooks.on_after_execution(after_ctx)
                     if inspect.isawaitable(coro):
@@ -441,6 +443,7 @@ def create_payment_wrapper(
                     payment_requirements=settlement_requirements,
                     payment_payload=payload,
                     settlement=settle_result,
+                    payer=verify_result.payer,
                 )
                 try:
                     coro = hooks.on_after_settlement(settlement_ctx)

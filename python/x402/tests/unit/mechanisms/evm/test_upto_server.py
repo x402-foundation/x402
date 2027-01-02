@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from x402.mechanisms.evm import get_default_asset
+from x402.mechanisms.evm import DEFAULT_ASSETS, get_default_asset
 from x402.mechanisms.evm.upto import UptoEvmServerScheme
 from x402.schemas import AssetAmount, PaymentRequirements, SupportedKind
 from x402.schemas.helpers import convert_to_token_amount
@@ -79,6 +79,70 @@ class TestEnhancePaymentRequirements:
         assert result.extra["facilitatorAddress"] == FACILITATOR
         assert result.extra["name"]
         assert result.extra["version"]
+
+    def test_should_fill_the_eip712_domain_missing_from_extra_for_a_default_asset(self):
+        server = UptoEvmServerScheme()
+        network = "eip155:84532"
+        asset = DEFAULT_ASSETS[network][0]
+
+        requirements = PaymentRequirements(
+            scheme="upto",
+            network=network,
+            asset=asset["asset"],
+            amount="100000",
+            pay_to="0x1234567890123456789012345678901234567890",
+            max_timeout_seconds=3600,
+            extra={"version": "custom"},
+        )
+        supported_kind = SupportedKind(
+            x402_version=2,
+            scheme="upto",
+            network=network,
+            extra={"facilitatorAddress": FACILITATOR},
+        )
+
+        result = server.enhance_payment_requirements(requirements, supported_kind, [])
+
+        assert result.extra == {
+            "name": asset["name"],
+            "version": "custom",
+            "assetTransferMethod": "permit2",
+            "facilitatorAddress": FACILITATOR,
+        }
+
+    @pytest.mark.parametrize("kind", ["$0.01", "asset amount"])
+    def test_should_omit_the_eip712_domain_for_a_default_asset_without_eip2612(self, kind):
+        server = UptoEvmServerScheme()
+        network, asset = next(
+            (network, assets[0])
+            for network, assets in DEFAULT_ASSETS.items()
+            if assets[0].get("asset_transfer_method") == "permit2"
+            and not assets[0].get("supports_eip2612")
+        )
+
+        price = server.parse_price(
+            {"amount": "10000", "asset": asset["asset"]} if kind == "asset amount" else kind,
+            network,
+        )
+        requirements = PaymentRequirements(
+            scheme="upto",
+            network=network,
+            asset=price.asset,
+            amount=price.amount,
+            pay_to="0x1234567890123456789012345678901234567890",
+            max_timeout_seconds=3600,
+            extra=price.extra,
+        )
+        supported_kind = SupportedKind(
+            x402_version=2,
+            scheme="upto",
+            network=network,
+            extra={"facilitatorAddress": FACILITATOR},
+        )
+
+        result = server.enhance_payment_requirements(requirements, supported_kind, [])
+
+        assert result.extra == {"assetTransferMethod": "permit2", "facilitatorAddress": FACILITATOR}
 
     def test_should_convert_decimal_amounts_to_smallest_unit(self):
         server = UptoEvmServerScheme()

@@ -5,12 +5,9 @@ from collections.abc import Callable
 from ....schemas import AssetAmount, Network, PaymentRequirements, Price, SupportedKind
 from ....schemas.helpers import convert_to_token_amount, parse_money
 from ..constants import SCHEME_EXACT
-from ..default_assets import find_default_asset, get_default_asset
+from ..default_assets import default_asset_extra, find_default_asset, get_default_asset
 from ..types import _is_uint256_string
-from ..utils import (
-    get_asset_info,
-    parse_amount,
-)
+from ..utils import parse_amount
 
 # Type alias for money parser (sync)
 MoneyParser = Callable[[str | int | float, str], AssetAmount | None]
@@ -148,10 +145,7 @@ class ExactEvmScheme:
         if not requirements.asset:
             requirements.asset = get_default_asset(str(requirements.network))["asset"]
 
-        try:
-            asset_info = get_asset_info(str(requirements.network), requirements.asset)
-        except ValueError:
-            asset_info = None
+        asset_info = find_default_asset(requirements.asset, str(requirements.network))
 
         # Ensure amount is in smallest unit
         if "." in requirements.amount:
@@ -166,16 +160,8 @@ class ExactEvmScheme:
         if requirements.extra is None:
             requirements.extra = {}
         if asset_info is not None:
-            atm = asset_info.get("asset_transfer_method")
-            include_eip712_domain = not atm or asset_info.get("supports_eip2612", False)
-
-            if include_eip712_domain:
-                if "name" not in requirements.extra:
-                    requirements.extra["name"] = asset_info["name"]
-                if "version" not in requirements.extra:
-                    requirements.extra["version"] = asset_info["version"]
-            if "assetTransferMethod" not in requirements.extra and atm:
-                requirements.extra["assetTransferMethod"] = atm
+            for key, value in default_asset_extra(asset_info).items():
+                requirements.extra.setdefault(key, value)
 
         _require_uint256_amount(requirements.amount)
         return requirements
@@ -195,23 +181,11 @@ class ExactEvmScheme:
         Raises:
             ValueError: If no default stablecoin is configured for the network.
         """
-        from ..default_assets import ExactDefaultAssetInfo
-
-        asset: ExactDefaultAssetInfo = get_default_asset(network, symbol)
+        asset = get_default_asset(network, symbol)
         token_amount = convert_to_token_amount(amount, asset["decimals"])
-
-        atm = asset.get("asset_transfer_method")
-        include_eip712_domain = not atm or asset.get("supports_eip2612", False)
-
-        extra: dict = {}
-        if include_eip712_domain:
-            extra["name"] = asset["name"]
-            extra["version"] = asset["version"]
-        if atm:
-            extra["assetTransferMethod"] = atm
 
         return AssetAmount(
             amount=str(token_amount),
             asset=asset["asset"],
-            extra=extra,
+            extra=default_asset_extra(asset),
         )

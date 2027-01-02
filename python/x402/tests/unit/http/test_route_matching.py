@@ -87,6 +87,21 @@ class TestHeadRouteMatching:
         assert match is not None
         assert match[0] is head_route
 
+    def test_explicit_head_wildcard_beats_get_exact_literal_fallback(self) -> None:
+        get_route = RouteConfig(accepts=[], description="GET route")
+        head_route = RouteConfig(accepts=[], description="HEAD wildcard route")
+        server = x402HTTPServerBase(
+            MagicMock(),
+            {
+                "GET /api/premium": get_route,
+                "HEAD /api/*": head_route,
+            },
+        )
+
+        match = server._get_route_config("/api/premium", "HEAD")
+        assert match is not None
+        assert match[0] is head_route
+
     def test_head_does_not_fall_back_to_non_get_methods(self) -> None:
         server = x402HTTPServerBase(
             MagicMock(),
@@ -94,6 +109,115 @@ class TestHeadRouteMatching:
         )
 
         assert server.requires_payment(_context("/api/premium", method="HEAD")) is False
+
+
+class TestExactMatchAndLiteralCollisionPrecedence:
+    """Literal colons in resource paths compile to ``[^/]+`` wildcards, so a variant
+    route like ``...:batch`` also matches every sibling path sharing its prefix.
+    The exact registered route for the sibling must win regardless of
+    registration order, because the route table is a config object and order
+    is not a meaningful priority signal to sellers.
+    """
+
+    @staticmethod
+    def _probe(routes: dict[str, RouteConfig]):
+        server = x402HTTPServerBase(MagicMock(), routes)
+
+        def match(path: str, method: str = "POST") -> RouteConfig | None:
+            result = server._get_route_config(path, method)
+            return result[0] if result else None
+
+        return match
+
+    def test_exact_sibling_route_beats_colon_compiled_wildcard_regardless_of_order(self) -> None:
+        batch = RouteConfig(accepts=[], description="batch route")
+        nano = RouteConfig(accepts=[], description="nano route")
+
+        for routes in (
+            {"POST /v1/m/openai~gpt-4.1:batch": batch, "POST /v1/m/openai~gpt-4.1-nano": nano},
+            {"POST /v1/m/openai~gpt-4.1-nano": nano, "POST /v1/m/openai~gpt-4.1:batch": batch},
+        ):
+            match = self._probe(routes)
+            assert match("/v1/m/openai~gpt-4.1-nano") is nano
+            assert match("/v1/m/openai~gpt-4.1:batch") is batch
+
+    def test_disambiguates_sibling_variant_suffixes_in_both_directions(self) -> None:
+        tee = RouteConfig(accepts=[], description="tee route")
+        batch = RouteConfig(accepts=[], description="batch route")
+        match = self._probe(
+            {
+                "POST /v1/m/deepseek~deepseek-v4.1-flash-1214:tee": tee,
+                "POST /v1/m/deepseek~deepseek-v4.1-flash-1214:batch": batch,
+            }
+        )
+
+        assert match("/v1/m/deepseek~deepseek-v4.1-flash-1214:tee") is tee
+        assert match("/v1/m/deepseek~deepseek-v4.1-flash-1214:batch") is batch
+
+    def test_specific_exact_route_beats_catch_all_wildcard_and_catch_all_catches_the_rest(
+        self,
+    ) -> None:
+        users = RouteConfig(accepts=[], description="users route")
+        catch_all = RouteConfig(accepts=[], description="catch-all route")
+
+        for routes in (
+            {"GET /api/*": catch_all, "GET /api/users": users},
+            {"GET /api/users": users, "GET /api/*": catch_all},
+        ):
+            match = self._probe(routes)
+            assert match("/api/users", "GET") is users
+            assert match("/api/other", "GET") is catch_all
+
+    def test_intentional_param_routes_still_match_dynamic_segment_values(self) -> None:
+        by_id = RouteConfig(accepts=[], description="user by id")
+        match = self._probe({"GET /api/users/:id": by_id})
+
+        assert match("/api/users/123", "GET") is by_id
+        assert match("/api/users/abc", "GET") is by_id
+        assert match("/api/users", "GET") is None
+
+    def test_exact_route_beats_its_own_trailing_wildcard_extension(self) -> None:
+        exact = RouteConfig(accepts=[], description="exact route")
+        wild = RouteConfig(accepts=[], description="wildcard route")
+
+        for routes in (
+            {"GET /a/b": exact, "GET /a/b/*": wild},
+            {"GET /a/b/*": wild, "GET /a/b": exact},
+        ):
+            match = self._probe(routes)
+            assert match("/a/b", "GET") is exact
+            assert match("/a/b/c", "GET") is wild
+
+    def test_matches_an_exact_route_in_any_letter_case_like_the_wildcard_match(self) -> None:
+        premium = RouteConfig(accepts=[], description="premium route")
+        catch_all = RouteConfig(accepts=[], description="catch-all route")
+        match = self._probe({"GET /api/*": catch_all, "GET /api/premium": premium})
+
+        assert match("/api/Premium", "GET") is premium
+
+    @pytest.mark.parametrize(
+        ("first_path", "second_path"),
+        [
+            ("/reports/:id", "/reports/*"),
+            ("/reports/*", "/reports/:id"),
+            ("/reports/*", "/reports/[id]"),
+        ],
+    )
+    def test_request_cannot_pick_a_pattern_route_by_sending_its_pattern_text(
+        self, first_path: str, second_path: str
+    ) -> None:
+        first = RouteConfig(accepts=[], description="first route")
+        second = RouteConfig(accepts=[], description="second route")
+        match = self._probe({f"GET {first_path}": first, f"GET {second_path}": second})
+
+        assert match(second_path, "GET") is first
+
+    def test_does_not_match_paths_nobody_registered(self) -> None:
+        match = self._probe(
+            {"POST /v1/m/openai~gpt-4.1:batch": RouteConfig(accepts=[], description="batch")}
+        )
+
+        assert match("/v1/m/openai~gpt-4.2-nano") is None
 
 
 class TestNormalizePath:

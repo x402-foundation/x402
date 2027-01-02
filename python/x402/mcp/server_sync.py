@@ -224,6 +224,8 @@ def _process_paid_tool_call_sync(
             payment_payload=payment_payload,
         )
 
+    hook_context.payer = verify_result.payer
+
     skip_handler = getattr(verify_result, "skip_handler", None)
     if isinstance(skip_handler, SkipHandlerDirective):
         body = getattr(skip_handler, "body", None)
@@ -297,6 +299,10 @@ def _process_paid_tool_call_sync(
                 "Settlement failed",
                 network=payment_requirements.network,
             )
+
+    if before_handler_settlement is not None and hook_context.payer is None:
+        hook_context.payer = before_handler_settlement.result.payer
+    tool_context.payer = hook_context.payer
 
     try:
         dispatcher = resource_server.create_payment_cancellation_dispatcher(
@@ -450,6 +456,7 @@ def _process_paid_tool_call_sync(
         payment_requirements=settlement_requirements,
         payment_payload=payment_payload,
         result=result,
+        payer=hook_context.payer,
     )
     metering_error = None
     try:
@@ -573,6 +580,7 @@ def _settle_payment_result_sync(
                     payment_requirements=payment_requirements,
                     payment_payload=payment_payload,
                     settlement=settle_result,
+                    payer=hook_context.payer,
                 )
                 try:
                     config.hooks.on_after_settlement(settlement_context)
@@ -626,6 +634,7 @@ def _settle_payment_result_sync(
             payment_requirements=payment_requirements,
             payment_payload=payment_payload,
             settlement=settle_result,
+            payer=hook_context.payer,
         )
         try:
             config.hooks.on_after_settlement(settlement_context)

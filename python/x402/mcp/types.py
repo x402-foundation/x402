@@ -119,6 +119,7 @@ class MCPToolContext:
         tool_name: str,
         arguments: dict[str, Any],
         meta: dict[str, Any] | None = None,
+        payer: str | None = None,
     ):
         """Initialize tool context.
 
@@ -126,10 +127,14 @@ class MCPToolContext:
             tool_name: Name of the tool
             arguments: Tool arguments
             meta: Optional metadata
+            payer: Payer reported by the facilitator: from the verify response, or from the
+                before-handler settlement for flows that settle before the handler.
+                None if not reported.
         """
         self.tool_name = tool_name
         self.arguments = arguments
         self.meta = meta or {}
+        self.payer = payer
 
 
 class MCPToolResult:
@@ -235,6 +240,7 @@ class ServerHookContext:
         arguments: dict[str, Any],
         payment_requirements: PaymentRequirements,
         payment_payload: PaymentPayload,
+        payer: str | None = None,
     ):
         """Initialize server hook context.
 
@@ -243,11 +249,15 @@ class ServerHookContext:
             arguments: Tool arguments
             payment_requirements: Payment requirements
             payment_payload: Payment payload
+            payer: Payer reported by the facilitator: from the verify response, or from the
+                before-handler settlement for flows that settle before the handler.
+                None if not reported.
         """
         self.tool_name = tool_name
         self.arguments = arguments
         self.payment_requirements = payment_requirements
         self.payment_payload = payment_payload
+        self.payer = payer
 
 
 class AfterExecutionContext(ServerHookContext):
@@ -260,6 +270,7 @@ class AfterExecutionContext(ServerHookContext):
         payment_requirements: PaymentRequirements,
         payment_payload: PaymentPayload,
         result: MCPToolResult,
+        payer: str | None = None,
     ):
         """Initialize after execution context.
 
@@ -269,8 +280,9 @@ class AfterExecutionContext(ServerHookContext):
             payment_requirements: Payment requirements
             payment_payload: Payment payload
             result: Tool result
+            payer: Payer reported by the facilitator, or None if not reported
         """
-        super().__init__(tool_name, arguments, payment_requirements, payment_payload)
+        super().__init__(tool_name, arguments, payment_requirements, payment_payload, payer)
         self.result = result
 
 
@@ -284,6 +296,7 @@ class SettlementContext(ServerHookContext):
         payment_requirements: PaymentRequirements,
         payment_payload: PaymentPayload,
         settlement: SettleResponse,
+        payer: str | None = None,
     ):
         """Initialize settlement context.
 
@@ -293,8 +306,9 @@ class SettlementContext(ServerHookContext):
             payment_requirements: Payment requirements
             payment_payload: Payment payload
             settlement: Settlement response
+            payer: Payer reported by the facilitator, or None if not reported
         """
-        super().__init__(tool_name, arguments, payment_requirements, payment_payload)
+        super().__init__(tool_name, arguments, payment_requirements, payment_payload, payer)
         self.settlement = settlement
 
 
