@@ -292,7 +292,8 @@ export async function verifyCollect(
     }
   }
 
-  // Collectors strip the ERC-6492 wrapper onchain, so verify checks the inner signature.
+  // Collectors strip the ERC-6492 wrapper onchain, so verify checks the inner signature
+  // while settlement forwards the wrapper untouched.
   // An undecodable wrapper is rejected as an invalid auth-capture signature.
   const classification = await classifyErc6492Payer(submitter, wirePayload.signature, payer).catch(
     () => undefined,
